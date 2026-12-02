@@ -2,7 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import { FlaskConical, Loader2 } from 'lucide-react';
-import { AppSettings, cache, DEFAULT_APP_SETTINGS, fetchSeries, loadSettings, saveCalibration } from '@/lib/client';
+import { AppSettings, cache, DEFAULT_APP_SETTINGS, fetchSeries, loadBsjpModel, loadSettings, saveCalibration } from '@/lib/client';
+import BsjpTrainer, { BsjpModelSummary } from '@/components/BsjpTrainer';
+import type { BsjpModel } from '@/lib/bsjp';
 import { BacktestSummary, runEodBacktest, runIntradayBacktest, summarize, toCalibration } from '@/lib/backtest';
 import type { Strategy } from '@/lib/scoring';
 
@@ -41,9 +43,11 @@ export default function BacktestPage() {
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [summary, setSummary] = useState<BacktestSummary | null>(null);
   const [err, setErr] = useState('');
+  const [bsjp, setBsjp] = useState<BsjpModel | null>(null);
 
   useEffect(() => {
     setSettings(loadSettings());
+    setBsjp(loadBsjpModel());
     const last = cache.get<BacktestSummary>('sc2_last_backtest');
     if (last) setSummary(last);
   }, []);
@@ -100,6 +104,11 @@ export default function BacktestPage() {
         <p className="text-sm text-zinc-400">Uji skor pada data historis dengan logika yang sama persis seperti screener. Hasilnya otomatis jadi angka win rate di tiap kartu saham.</p>
       </header>
 
+      <h2 className="text-lg font-bold pt-1">BSJP (Beli Sore Jual Pagi)</h2>
+      {bsjp && <BsjpModelSummary m={bsjp} />}
+      <BsjpTrainer settings={settings} onTrained={setBsjp} />
+
+      <h2 className="text-lg font-bold pt-3">Day Trade & Rebound</h2>
       <div className="bg-[#1A1A1A] border border-[#2A2A2A] rounded-2xl p-4 space-y-3">
         <Seg label="Strategi" value={strategy} onChange={(v) => setStrategy(v as Strategy)} options={[{ key: 'DAYTRADE', label: 'Day Trade' }, { key: 'REBOUND', label: 'Rebound' }]} />
         <Seg

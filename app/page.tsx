@@ -3,8 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, Loader2, RefreshCw, SlidersHorizontal, TrendingDown, TrendingUp } from 'lucide-react';
 import ResultCard from '@/components/ResultCard';
+import BsjpCard from '@/components/BsjpCard';
+import BsjpTrainer, { BsjpModelSummary } from '@/components/BsjpTrainer';
+import { BsjpModel, BsjpResult, bsjpTiming, screenBsjp } from '@/lib/bsjp';
 import { isSyariahTicker } from '@/data/syariah-list';
-import { AppSettings, api, cache, DEFAULT_APP_SETTINGS, fetchSeries, loadCalibration, loadSettings, syncCalibrationFromDb, syncSettingsFromDb } from '@/lib/client';
+import { AppSettings, api, cache, DEFAULT_APP_SETTINGS, fetchSeries, loadBsjpModel, loadCalibration, loadSettings, syncBsjpModelFromDb, syncCalibrationFromDb, syncSettingsFromDb } from '@/lib/client';
 import { sessionInfo } from '@/lib/idx';
 import { applyNews, lookupCalibration, marketRegime, ScreenResult, screenStock, Strategy } from '@/lib/scoring';
 import type { StockSeries, SyariahFilter, TickerNewsBundle } from '@/lib/types';
@@ -19,6 +22,8 @@ const PRICE_PRESETS = [
 ];
 
 const LS_STRATEGY = 'sc2_strategy';
+
+type Mode = Strategy | 'BSJP';
 const LS_SNAPSHOT = 'sc2_snapshot';
 
 interface Snapshot {
@@ -29,7 +34,9 @@ interface Snapshot {
 
 export default function ScreenerPage() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
-  const [strategy, setStrategy] = useState<Strategy>('DAYTRADE');
+  const [mode, setMode] = useState<Mode>('BSJP');
+  const strategy: Strategy = mode === 'REBOUND' ? 'REBOUND' : 'DAYTRADE';
+  const [bsjpModel, setBsjpModel] = useState<BsjpModel | null>(null);
   const [series, setSeries] = useState<StockSeries[]>([]);
   const [ihsg, setIhsg] = useState<StockSeries | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -53,8 +60,10 @@ export default function ScreenerPage() {
 
   useEffect(() => {
     setSettings(loadSettings());
-    const st = cache.get<Strategy>(LS_STRATEGY);
-    if (st) setStrategy(st);
+    const st = cache.get<Mode>(LS_STRATEGY);
+    if (st) setMode(st);
+    setBsjpModel(loadBsjpModel());
+    syncBsjpModelFromDb().then((m) => m && setBsjpModel(m));
     setSnapshot(cache.get<Snapshot>(LS_SNAPSHOT));
     syncSettingsFromDb().then((s) => s && setSettings(s));
     syncCalibrationFromDb().then(() => setCalVersion((v) => v + 1));
@@ -66,7 +75,7 @@ export default function ScreenerPage() {
     return () => clearInterval(t);
   }, []);
 
-  useEffect(() => cache.set(LS_STRATEGY, strategy), [strategy]);
+  useEffect(() => cache.set(LS_STRATEGY, mode), [mode]);
 
   const sess = useMemo(() => sessionInfo(now), [now]);
   const regime = useMemo(() => (ihsg ? marketRegime(ihsg.daily, ihsg.intraday, now) : null), [ihsg, now]);
@@ -78,11 +87,27 @@ export default function ScreenerPage() {
   }, [strategy, calVersion, series, sess.phase]);
 
   const allResults = useMemo<ScreenResult[]>(() => {
+    if (mode === 'BSJP') return [];
     if (!series.length) return snapshot?.strategy === strategy ? snapshot.results : [];
     return series
       .map((s) => screenStock({ ticker: s.ticker, name: s.name, daily: s.daily, intraday: s.intraday }, strategy, regime, settings.screen, now))
       .filter((r): r is ScreenResult => r !== null);
-  }, [series, strategy, regime, settings.screen, now, snapshot]);
+  }, [series, strategy, regime, settings.screen, now, snapshot, mode]);
+
+  const bsjpResults = useMemo<BsjpResult[]>(() => {
+    if (mode !== 'BSJP' || !bsjpModel || !ihsg || !series.length) return [];
+    const preset = PRICE_PRESETS.find((p) => p.key === pricePreset)!;
+    return series
+      .map((s) =>
+        screenBsjp({ ticker: s.ticker, name: s.name, daily: s.daily, intraday: s.intraday }, ihsg.daily, ihsg.intraday, bsjpModel, settings.screen, now)
+      )
+      .filter((r): r is BsjpResult => r !== null)
+      .filter((r) => r.price >= preset.min && r.price <= preset.max)
+      .filter((r) => (syariah === 'syariah' ? isSyariahTicker(r.ticker) : syariah === 'non_syariah' ? !isSyariahTicker(r.ticker) : true))
+      .filter((r) => (onlyStrong ? r.label === 'BELI SORE' : true))
+      .sort((a, b) => (a.gates.length ? 1 : 0) - (b.gates.length ? 1 : 0) || b.probOpen - a.probOpen);
+  }, [mode, bsjpModel, ihsg, series, settings.screen, now, pricePreset, syariah, onlyStrong]);
+  const timing = useMemo(() => bsjpTiming(now), [now]);
 
   const results = useMemo(() => {
     const preset = PRICE_PRESETS.find((p) => p.key === pricePreset)!;
@@ -139,7 +164,7 @@ export default function ScreenerPage() {
 
   // Simpan snapshot & riwayat ke DB setelah scan
   useEffect(() => {
-    if (!lastScan || !series.length || scanning) return;
+    if (!lastScan || !series.length || scanning || mode === 'BSJP') return;
     const top = allResults.filter((r) => r.score >= 55);
     cache.set(LS_SNAPSHOT, { at: lastScan, strategy, results: allResults.filter((r) => r.score >= 40).slice(0, 60) });
     if (top.length) {
@@ -166,7 +191,7 @@ export default function ScreenerPage() {
         .catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lastScan, scanning, strategy]);
+  }, [lastScan, scanning, strategy, mode]);
 
   // Auto-refresh saat sesi berjalan
   useEffect(() => {
@@ -231,13 +256,33 @@ export default function ScreenerPage() {
     }
   };
 
+  const saveBsjp = async (r: BsjpResult) => {
+    if (!r.plan) return;
+    try {
+      await api.save('watchlist', {
+        ticker: r.ticker,
+        strategy: 'BSJP',
+        entry_plan: r.plan.entry,
+        tp: r.plan.tp,
+        sl: r.plan.sl,
+        lot: Math.max(1, r.plan.lots),
+        modal: Math.max(1, r.plan.lots) * 100 * r.plan.entry,
+        score: Math.round(r.probOpen * 100),
+        note: r.reasonsUp.join(', '),
+      });
+      setSaved((s) => new Set(s).add(r.ticker));
+    } catch (e) {
+      setErrorMsg(`Gagal simpan: ${e instanceof Error ? e.message : ''}`);
+    }
+  };
+
   const RegimeIcon = regime?.regime === 'BEARISH' ? TrendingDown : regime?.regime === 'BULLISH' ? TrendingUp : Activity;
 
   return (
     <div className="space-y-4">
       <header>
         <h1 className="text-2xl font-black tracking-tight">Screener IDX</h1>
-        <p className="text-sm text-zinc-400">{settings.universe.length} saham likuid · skor multi-faktor · rencana trade otomatis</p>
+        <p className="text-sm text-zinc-400">{settings.universe.length} saham likuid · BSJP, day trade &amp; rebound · rencana trade otomatis</p>
       </header>
 
       {/* Status pasar */}
@@ -267,19 +312,21 @@ export default function ScreenerPage() {
       )}
 
       {/* Strategi */}
-      <div className="grid grid-cols-2 gap-2 bg-[#1A1A1A] p-1 rounded-2xl border border-[#2A2A2A]">
-        {(['DAYTRADE', 'REBOUND'] as Strategy[]).map((s) => (
+      <div className="grid grid-cols-3 gap-1 bg-[#1A1A1A] p-1 rounded-2xl border border-[#2A2A2A]">
+        {(['BSJP', 'DAYTRADE', 'REBOUND'] as Mode[]).map((s) => (
           <button
             key={s}
-            onClick={() => setStrategy(s)}
-            className={`py-2.5 rounded-xl text-sm font-bold transition ${strategy === s ? 'bg-[#00C853] text-black' : 'text-zinc-400'}`}
+            onClick={() => setMode(s)}
+            className={`py-2.5 rounded-xl text-sm font-bold transition ${mode === s ? 'bg-[#00C853] text-black' : 'text-zinc-400'}`}
           >
-            {s === 'DAYTRADE' ? 'Day Trade' : 'Rebound'}
+            {s === 'BSJP' ? 'BSJP' : s === 'DAYTRADE' ? 'Day Trade' : 'Rebound'}
           </button>
         ))}
       </div>
       <p className="text-xs text-zinc-500 -mt-2 px-1">
-        {strategy === 'DAYTRADE'
+        {mode === 'BSJP'
+          ? 'Beli Sore Jual Pagi: peluang harga besok pagi dibuka lebih tinggi, dipelajari dari histori 2 tahun (candle, volume, tren, kebiasaan saham, IHSG).'
+          : strategy === 'DAYTRADE'
           ? sess.isTrading || sess.phase === 'ISTIRAHAT'
             ? 'Momentum intraday: di atas VWAP, volume relatif tinggi (disesuaikan jam), breakout opening range.'
             : 'Pasar tutup: menilai setup untuk sesi berikutnya dari candle harian (close dekat high, breakout, volume).'
@@ -294,7 +341,7 @@ export default function ScreenerPage() {
           </span>
           <span className="text-xs text-zinc-500">
             {PRICE_PRESETS.find((p) => p.key === pricePreset)?.label} · {syariah === 'all' ? 'Semua' : syariah === 'syariah' ? 'Syariah' : 'Non-syariah'}
-            {onlyStrong ? ' · Setup kuat' : ''} · Modal Rp{(settings.screen.modal / 1e6).toFixed(1)}jt, risiko {settings.screen.riskPct}%
+            {onlyStrong ? (mode === 'BSJP' ? ' · Beli sore' : ' · Setup kuat') : ''} · Modal Rp{(settings.screen.modal / 1e6).toFixed(1)}jt, risiko {settings.screen.riskPct}%
           </span>
         </button>
         {showFilters && (
@@ -312,7 +359,7 @@ export default function ScreenerPage() {
             />
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={onlyStrong} onChange={(e) => setOnlyStrong(e.target.checked)} className="accent-[#00C853] w-4 h-4" />
-              Hanya tampilkan SETUP KUAT (skor ≥ 70)
+              {mode === 'BSJP' ? 'Hanya tampilkan BELI SORE' : 'Hanya tampilkan SETUP KUAT (skor ≥ 70)'}
             </label>
             <p className="text-xs text-zinc-500">Modal, risiko per trade, biaya broker & daftar saham diatur di menu Atur.</p>
           </div>
@@ -350,11 +397,57 @@ export default function ScreenerPage() {
             </span>
           )}
           {settings.autoRefreshMin > 0 && sess.isTrading && series.length > 0 && <span>auto-refresh tiap {settings.autoRefreshMin} mnt</span>}
-          {!cal && <span className="text-[#FFB300]">Belum ada kalibrasi — jalankan Backtest agar skor punya angka win rate</span>}
+          {!cal && mode !== 'BSJP' && <span className="text-[#FFB300]">Belum ada kalibrasi — jalankan Backtest agar skor punya angka win rate</span>}
         </div>
       )}
 
-      {results.length > 0 && (
+      {mode === 'BSJP' && (
+        <div className="space-y-3">
+          <div className={`text-sm rounded-xl p-3 border ${timing.ok ? 'bg-[#00C853]/10 border-[#00C853]/30 text-[#00C853]' : 'bg-[#FFB300]/10 border-[#FFB300]/30 text-[#FFB300]'}`}>{timing.message}</div>
+          {!bsjpModel ? (
+            <div className="bg-[#1A1A1A] border border-[#2A2A2A] rounded-2xl p-4 space-y-2">
+              <div className="font-semibold">Model BSJP belum dilatih</div>
+              <p className="text-sm text-zinc-400">Sekali saja (lalu seminggu sekali): aplikasi mempelajari 2 tahun data untuk mengetahui kondisi penutupan seperti apa yang biasanya diikuti kenaikan besok pagi.</p>
+              <BsjpTrainer settings={settings} onTrained={setBsjpModel} compact />
+            </div>
+          ) : (
+            <details className="bg-[#1A1A1A] border border-[#2A2A2A] rounded-2xl">
+              <summary className="px-4 py-3 text-sm cursor-pointer flex justify-between">
+                <span className="font-semibold">Seberapa bisa dipercaya?</span>
+                <span className={bsjpModel.threshold !== null ? 'text-[#00C853]' : 'text-[#FF3B30]'}>
+                  {bsjpModel.threshold !== null ? `Terbukti · 3 teratas menang ${Math.round(bsjpModel.test.top3.winRate * 100)}%` : 'Belum terbukti'}
+                </span>
+              </summary>
+              <div className="px-2 pb-2 space-y-2">
+                <BsjpModelSummary m={bsjpModel} />
+                <BsjpTrainer settings={settings} onTrained={setBsjpModel} />
+              </div>
+            </details>
+          )}
+          {bsjpModel && bsjpResults.length > 0 && (
+            <div className="flex gap-2 text-xs">
+              <span className="px-2.5 py-1 rounded-full bg-[#00C853]/15 text-[#00C853] font-semibold">{bsjpResults.filter((r) => r.label === 'BELI SORE').length} beli sore</span>
+              <span className="px-2.5 py-1 rounded-full bg-[#FFB300]/15 text-[#FFB300] font-semibold">{bsjpResults.filter((r) => r.label === 'PANTAU').length} pantau</span>
+              <span className="px-2.5 py-1 rounded-full bg-zinc-800 text-zinc-400">{bsjpResults.length} total</span>
+            </div>
+          )}
+          {bsjpModel && series.length > 0 && bsjpResults.length > 0 && bsjpResults.every((r) => r.label !== 'BELI SORE') && (
+            <div className="text-sm text-zinc-300 bg-[#1A1A1A] border border-[#2A2A2A] rounded-xl p-3">
+              Hari ini tidak ada saham yang peluangnya cukup tinggi. <b>Tidak membeli juga keputusan yang baik.</b>
+            </div>
+          )}
+          {bsjpResults.slice(0, visible).map((r) => (
+            <BsjpCard key={`bsjp-${r.ticker}`} r={r} isSyariah={isSyariahTicker(r.ticker)} saved={saved.has(r.ticker)} onSave={() => saveBsjp(r)} />
+          ))}
+          {bsjpResults.length > visible && (
+            <button onClick={() => setVisible((v) => v + 15)} className="w-full py-3 rounded-xl bg-[#1A1A1A] border border-[#2A2A2A] text-sm text-zinc-300">
+              Tampilkan lagi ({bsjpResults.length - visible} tersisa)
+            </button>
+          )}
+        </div>
+      )}
+
+      {mode !== 'BSJP' && results.length > 0 && (
         <div className="flex gap-2 text-xs">
           <span className="px-2.5 py-1 rounded-full bg-[#00C853]/15 text-[#00C853] font-semibold">{counts.kuat} setup kuat</span>
           <span className="px-2.5 py-1 rounded-full bg-[#FFB300]/15 text-[#FFB300] font-semibold">{counts.pantau} pantau</span>
@@ -382,7 +475,7 @@ export default function ScreenerPage() {
         </button>
       )}
 
-      {!scanning && !results.length && (
+      {!scanning && (mode === 'BSJP' ? Boolean(bsjpModel) && !bsjpResults.length : !results.length) && (
         <div className="text-center text-zinc-500 text-sm py-10">
           {series.length ? 'Tidak ada saham yang lolos filter. Coba longgarkan filter.' : 'Tekan tombol scan untuk mulai.'}
         </div>

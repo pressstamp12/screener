@@ -2,6 +2,14 @@
 
 Screener saham IDX pribadi (PWA) dengan skor multi-faktor, rencana trade otomatis, dan **backtest yang memakai logika skor yang sama persis**, supaya akurasinya bisa diukur, bukan ditebak.
 
+## BSJP — Beli Sore Jual Pagi (mode utama)
+
+Pertanyaan yang dijawab: *kalau saya beli di harga penutupan hari ini, seberapa besar peluang untung kalau dijual besok pagi?*
+
+- **Belajar dari histori:** model (logistic regression) mempelajari ±2 tahun data harian seluruh universe. Setiap hari-saham menjadi satu contoh. Faktornya: posisi close di range harian, ekor atas, badan candle, volume relatif, jarak & kemiringan EMA20, RSI, return 5/20 hari, jarak ke high 20 hari, ATR, hari naik beruntun, **kebiasaan tiap saham** (seberapa sering dibuka naik, rata-rata return semalam, dan perilaku setelah hari "tutup kuat"), kondisi IHSG, efek hari Jumat, tutup di ARA, harga, dan likuiditas.
+- **Diuji jujur:** belajar dari 70% periode awal, dinilai di 30% periode terakhir yang tidak pernah dilihat. Label **BELI SORE** hanya muncul jika di data uji terbukti untung setelah biaya (win ≥ 55%, rata-rata > 0). Kalau tidak terbukti, aplikasi mengatakannya terus terang dan tidak memberi sinyal beli.
+- **Pemakaian:** latih model sekali (tombol *Latih Model BSJP*, ±1–2 menit), ulangi seminggu sekali. Scan pukul **15.00–15.45 WIB**. Besok pasang jual di target sejak pra-pembukaan; kalau dibuka di bawah batas cut loss atau sampai 10.00 belum kena target, jual di harga pasar.
+
 ## Isi aplikasi
 
 | Halaman | Fungsi |
