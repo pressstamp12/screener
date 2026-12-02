@@ -2,6 +2,7 @@
 /** Helper sisi browser: ambil data, akses DB lewat server, simpan pengaturan. */
 import { DEFAULT_WATCHLIST, setSyariahOverride } from '@/data/syariah-list';
 import { Calibration, DEFAULT_SETTINGS, ScreenSettings, Strategy } from './scoring';
+import type { BsjpModel } from './bsjp';
 import type { StockSeries } from './types';
 
 export interface AppSettings {
@@ -193,6 +194,38 @@ export async function syncCalibrationFromDb() {
       }
     }
   }
+}
+
+// ---------------------------------------------------------------- model BSJP
+
+const LS_BSJP = 'sc2_bsjp_model';
+
+export function loadBsjpModel(): BsjpModel | null {
+  return lsGet<BsjpModel>(LS_BSJP);
+}
+
+export async function saveBsjpModel(m: BsjpModel) {
+  lsSet(LS_BSJP, m);
+  try {
+    await api.save('app_settings', { key: 'bsjp_model', value: m });
+  } catch {
+    /* DB opsional */
+  }
+}
+
+export async function syncBsjpModelFromDb(): Promise<BsjpModel | null> {
+  try {
+    const rows = await api.get<{ value: BsjpModel }>('app_settings', { key: 'bsjp_model' });
+    const remote = rows[0]?.value;
+    const local = loadBsjpModel();
+    if (remote && (!local || remote.trainedAt > local.trainedAt)) {
+      lsSet(LS_BSJP, remote);
+      return remote;
+    }
+  } catch {
+    /* abaikan */
+  }
+  return null;
 }
 
 export const cache = { get: lsGet, set: lsSet };

@@ -7,7 +7,7 @@ import { DEFAULT_FEES, FeeConfig, netPnl } from '@/lib/idx';
 import { formatDateIndo, formatRupiah, getTodayISO } from '@/lib/format';
 import type { TradeItem } from '@/lib/types';
 
-const EMPTY = { ticker: '', strategy: 'DAYTRADE', entry: '', exit: '', sl: '', lot: '', date: getTodayISO(), note: '' };
+const EMPTY = { ticker: '', strategy: 'BSJP', entry: '', exit: '', sl: '', lot: '', date: getTodayISO(), note: '' };
 
 export default function JurnalPage() {
   const [trades, setTrades] = useState<TradeItem[]>([]);
@@ -16,7 +16,7 @@ export default function JurnalPage() {
   const [form, setForm] = useState(EMPTY);
   const [showForm, setShowForm] = useState(false);
   const [fees, setFees] = useState<FeeConfig>(DEFAULT_FEES);
-  const [filter, setFilter] = useState<'ALL' | 'DAYTRADE' | 'REBOUND'>('ALL');
+  const [filter, setFilter] = useState<'ALL' | 'BSJP' | 'DAYTRADE' | 'REBOUND'>('ALL');
 
   useEffect(() => {
     setFees(loadSettings().screen.fees);
@@ -101,9 +101,9 @@ export default function JurnalPage() {
       </header>
 
       <div className="flex gap-1.5">
-        {(['ALL', 'DAYTRADE', 'REBOUND'] as const).map((f) => (
+        {(['ALL', 'BSJP', 'DAYTRADE', 'REBOUND'] as const).map((f) => (
           <button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${filter === f ? 'bg-[#00C853] text-black' : 'bg-[#1A1A1A] text-zinc-300'}`}>
-            {f === 'ALL' ? 'Semua' : f === 'DAYTRADE' ? 'Day trade' : 'Rebound'}
+            {f === 'ALL' ? 'Semua' : f === 'BSJP' ? 'BSJP' : f === 'DAYTRADE' ? 'Day trade' : 'Rebound'}
           </button>
         ))}
       </div>
@@ -128,6 +128,7 @@ export default function JurnalPage() {
           </Field>
           <Field label="Strategi">
             <select value={form.strategy} onChange={set('strategy')} className="inp">
+              <option value="BSJP">BSJP</option>
               <option value="DAYTRADE">Day trade</option>
               <option value="REBOUND">Rebound</option>
               <option value="LAIN">Lainnya</option>

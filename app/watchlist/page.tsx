@@ -115,8 +115,8 @@ export default function WatchlistPage() {
               <div>
                 <div className="text-lg font-extrabold">{it.ticker}</div>
                 <div className="text-xs text-zinc-500">
-                  {it.strategy === 'DAYTRADE' ? 'Day trade' : it.strategy === 'REBOUND' ? 'Rebound' : 'Manual'}
-                  {it.score != null && ` · skor ${it.score}`}
+                  {it.strategy === 'BSJP' ? 'BSJP — jual besok pagi' : it.strategy === 'DAYTRADE' ? 'Day trade' : it.strategy === 'REBOUND' ? 'Rebound' : 'Manual'}
+                  {it.score != null && (it.strategy === 'BSJP' ? ` · peluang ${it.score}%` : ` · skor ${it.score}`)}
                 </div>
               </div>
               <div className="text-right">
