@@ -126,14 +126,42 @@ export default function PengaturanPage() {
         </div>
       </Section>
 
-      <Section title="Universe saham">
-        <textarea className="inp h-40 font-mono text-xs" value={universeText} onChange={(e) => setUniverseText(e.target.value)} />
-        <div className="flex justify-between items-center">
-          <span className="text-xs text-zinc-500">Kode 4 huruf, pisahkan dengan koma/spasi.</span>
-          <button onClick={() => setUniverseText(DEFAULT_WATCHLIST.join(', '))} className="text-xs flex items-center gap-1 text-zinc-400">
-            <RotateCcw className="w-3.5 h-3.5" /> Default
-          </button>
-        </div>
+      <Section title="Daftar saham yang di-scan">
+        {(() => {
+          const count = Array.from(new Set(universeText.toUpperCase().match(/\b[A-Z]{4}\b/g) || [])).length;
+          const presets = [
+            { label: `${DEFAULT_WATCHLIST.length} saham likuid`, list: DEFAULT_WATCHLIST, note: 'cepat (±30 detik)' },
+            { label: `Semua syariah (${SYARIAH_TICKERS.length})`, list: SYARIAH_TICKERS, note: 'lambat (±2–4 menit)' },
+            {
+              label: 'Likuid + semua syariah',
+              list: Array.from(new Set([...DEFAULT_WATCHLIST, ...SYARIAH_TICKERS])),
+              note: 'paling lengkap, paling lambat',
+            },
+          ];
+          return (
+            <>
+              <p className="text-xs text-zinc-400">
+                Saat ini <b>{count} saham</b>. Saham yang tidak likuid otomatis dilewati saat scan. Saham lain bisa ditambahkan satu per satu dari halaman analisa (cari emiten → &quot;Tambahkan ke daftar scan&quot;).
+              </p>
+              <div className="grid grid-cols-1 gap-1.5">
+                {presets.map((p) => (
+                  <button key={p.label} onClick={() => setUniverseText(p.list.join(', '))} className="flex justify-between items-center px-3 py-2 rounded-lg bg-[#232323] text-xs">
+                    <span className="font-semibold text-zinc-200">{p.label}</span>
+                    <span className="text-zinc-500">{p.note}</span>
+                  </button>
+                ))}
+              </div>
+              <textarea className="inp h-32 font-mono text-xs" value={universeText} onChange={(e) => setUniverseText(e.target.value)} />
+              <div className="flex justify-between items-center">
+                <span className="text-xs text-zinc-500">Kode 4 huruf, pisahkan dengan koma/spasi. Jangan lupa Simpan.</span>
+                <button onClick={() => setUniverseText(DEFAULT_WATCHLIST.join(', '))} className="text-xs flex items-center gap-1 text-zinc-400">
+                  <RotateCcw className="w-3.5 h-3.5" /> Default
+                </button>
+              </div>
+              {count > 150 && <p className="text-xs text-[#FFB300]">Daftar besar: scan & latih model BSJP lebih lama, dan auto-refresh sebaiknya dimatikan.</p>}
+            </>
+          );
+        })()}
       </Section>
 
       <Section title="Daftar saham syariah">

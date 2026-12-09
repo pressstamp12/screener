@@ -111,11 +111,55 @@ export interface SessionInfo {
   elapsedFraction: number; // 0..1
 }
 
+// ---------------------------------------------------------------- Libur bursa
+
+/**
+ * Hari libur bursa (selain Sabtu/Minggu). Sumber: Kalender Libur Bursa BEI
+ * 2026 & 2027 (Peng-00169/BEI.POP/09-2026). Tambahkan di sini bila BEI mengubahnya.
+ */
+export const IDX_HOLIDAYS = new Set<string>([
+  // 2026 (sisa)
+  '2026-12-24', '2026-12-25', '2026-12-31',
+  // 2027
+  '2027-01-01', '2027-01-05', '2027-02-05', '2027-03-08', '2027-03-09', '2027-03-10', '2027-03-11',
+  '2027-03-12', '2027-03-15', '2027-03-25', '2027-03-26', '2027-05-06', '2027-05-17', '2027-05-18',
+  '2027-05-19', '2027-05-20', '2027-06-01', '2027-08-17', '2027-12-24', '2027-12-31',
+]);
+
+export function isTradingDay(dateStr: string): boolean {
+  const day = new Date(`${dateStr}T00:00:00Z`).getUTCDay();
+  return day !== 0 && day !== 6 && !IDX_HOLIDAYS.has(dateStr);
+}
+
+function addDays(dateStr: string, n: number): string {
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Hari bursa berikutnya setelah tanggal tsb. */
+export function nextTradingDay(dateStr: string): string {
+  let d = addDays(dateStr, 1);
+  for (let i = 0; i < 20 && !isTradingDay(d); i++) d = addDays(d, 1);
+  return d;
+}
+
+export function calendarGap(fromDate: string, toDate: string): number {
+  return Math.round((Date.parse(`${toDate}T00:00:00Z`) - Date.parse(`${fromDate}T00:00:00Z`)) / 86_400_000);
+}
+
+const HARI = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+export function formatHari(dateStr: string): string {
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  return `${HARI[d.getUTCDay()]} ${d.getUTCDate()}/${d.getUTCMonth() + 1}`;
+}
+
 export function sessionInfo(d: Date = new Date()): SessionInfo {
-  const { day, minutes } = toWib(d);
-  const wins = sessionWindows(day);
+  const { day, minutes, dateStr } = toWib(d);
+  const wins = IDX_HOLIDAYS.has(dateStr) ? [] : sessionWindows(day);
   if (wins.length === 0) {
-    return { phase: 'LIBUR', label: 'Akhir pekan', isTrading: false, minutesElapsed: 0, minutesTotal: 0, minutesLeft: 0, elapsedFraction: 1 };
+    const label = day === 0 || day === 6 ? 'Akhir pekan' : 'Libur bursa';
+    return { phase: 'LIBUR', label, isTrading: false, minutesElapsed: 0, minutesTotal: 0, minutesLeft: 0, elapsedFraction: 1 };
   }
   const total = wins.reduce((a, w) => a + (w.end - w.start), 0);
   let elapsed = 0;

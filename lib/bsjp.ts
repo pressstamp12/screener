@@ -12,8 +12,8 @@
  * lalu dinilai pada 30% periode terakhir yang tidak pernah dilihatnya.
  */
 import { atr, clamp, ema, rsi } from './indicators';
-import { arLimits, DEFAULT_FEES, FeeConfig, LOT_SIZE, roundToTick, sessionInfo, tickSize, toWib } from './idx';
-import { prepareSeries } from './scoring';
+import { arLimits, calendarGap, DEFAULT_FEES, FeeConfig, formatHari, isTradingDay, LOT_SIZE, nextTradingDay, roundToTick, sessionInfo, tickSize, toWib } from './idx';
+import { expectedVolumeFraction, prepareSeries } from './scoring';
 import type { Candle } from './types';
 
 // ------------------------------------------------------------------ Fitur
@@ -38,7 +38,7 @@ export const FEATURES = [
   'ihsgChg',
   'ihsgCloseLoc',
   'ihsgDistEma20',
-  'friday', // akhir pekan di antara beli & jual
+  'longGap', // akhir pekan / libur di antara beli & jual (≥3 hari kalender)
   'nearAra', // tutup di/dekat ARA
   'logPrice',
   'logValue', // likuiditas
@@ -67,7 +67,7 @@ export const FEATURE_LABEL: Record<FeatureName, [string, string]> = {
   ihsgChg: ['IHSG naik hari ini', 'IHSG turun hari ini'],
   ihsgCloseLoc: ['IHSG ditutup kuat', 'IHSG ditutup lemah'],
   ihsgDistEma20: ['IHSG di atas EMA20', 'IHSG di bawah EMA20'],
-  friday: ['Hari Jumat: tertahan akhir pekan', ''],
+  longGap: ['Tertahan akhir pekan/libur sebelum bisa dijual', ''],
   nearAra: ['Tutup di/dekat ARA', ''],
   logPrice: ['Harga saham relatif tinggi', 'Harga saham relatif rendah'],
   logValue: ['Sangat likuid', 'Kurang likuid'],
@@ -89,7 +89,13 @@ function dayOfWeek(date: string): number {
 }
 
 /** Fitur pada indeks t (hanya memakai data ≤ t). */
-export function featuresAt(c: Candle[], a: Arrays, t: number, ihsg: Map<string, { chg: number; closeLoc: number; distEma20: number }>): number[] | null {
+export function featuresAt(
+  c: Candle[],
+  a: Arrays,
+  t: number,
+  ihsg: Map<string, { chg: number; closeLoc: number; distEma20: number }>,
+  nextDate?: string
+): number[] | null {
   if (t < 60 || t >= c.length) return null;
   const d = c[t];
   const p = c[t - 1];
@@ -158,7 +164,7 @@ export function featuresAt(c: Candle[], a: Arrays, t: number, ihsg: Map<string, 
     ih.chg,
     ih.closeLoc,
     ih.distEma20,
-    dayOfWeek(d.date) === 5 ? 1 : 0,
+    (nextDate ? calendarGap(d.date, nextDate) >= 3 : dayOfWeek(d.date) === 5) ? 1 : 0,
     d.close >= lim.ara - tickSize(d.close) ? 1 : 0,
     Math.log(d.close),
     Math.log(avgVal + 1),
@@ -213,7 +219,7 @@ export function buildSamples(ticker: string, daily: Candle[], ih: ReturnType<typ
     if (d.volume <= 0 || nx.volume <= 0) continue; // suspensi / tidak aktif
     const gapDays = (Date.parse(nx.date) - Date.parse(d.date)) / 86_400_000;
     if (gapDays > 7) continue;
-    const x = featuresAt(daily, a, t, ih);
+    const x = featuresAt(daily, a, t, ih, nx.date);
     if (!x) continue;
     if (Math.exp(x[22]) - 1 < cfg.minValue) continue;
     const buy = d.close * (1 + feeIn);
@@ -226,8 +232,10 @@ export function buildSamples(ticker: string, daily: Candle[], ih: ReturnType<typ
 
 // ------------------------------------------------------------------ Model
 
+export const MODEL_VERSION = 2;
+
 export interface BsjpModel {
-  version: 1;
+  version: number;
   features: string[];
   mean: number[];
   std: number[];
@@ -386,11 +394,27 @@ function pickThreshold(ev: BsjpEvaluation): number | null {
   return null;
 }
 
+/** Model tersimpan cocok dengan versi fitur aplikasi saat ini? */
+export function isModelCompatible(m: BsjpModel | null | undefined): m is BsjpModel {
+  return Boolean(m && m.version === MODEL_VERSION && m.features?.length === FEATURES.length && m.features.every((f, i) => f === FEATURES[i]));
+}
+
+/** Ambil sampel deterministik (setiap k-ke) agar pelatihan tetap ringan di HP. */
+function thin<T>(arr: T[], max: number): T[] {
+  if (arr.length <= max) return arr;
+  const step = arr.length / max;
+  const out: T[] = [];
+  for (let i = 0; i < max; i++) out.push(arr[Math.floor(i * step)]);
+  return out;
+}
+
+const MAX_TRAIN = 120_000;
+
 export function trainBsjp(samples: Sample[], cfg: BsjpConfig): BsjpModel {
   if (samples.length < 500) throw new Error(`Data terlalu sedikit untuk belajar (${samples.length} contoh). Tambah jumlah saham.`);
   const dates = Array.from(new Set(samples.map((s) => s.date))).sort();
   const cut = dates[Math.floor(dates.length * 0.7)];
-  const train = samples.filter((s) => s.date < cut);
+  const train = thin(samples.filter((s) => s.date < cut), MAX_TRAIN);
   const test = samples.filter((s) => s.date >= cut);
 
   // 1) Model uji: belajar dari periode awal, dinilai di periode akhir
@@ -406,13 +430,14 @@ export function trainBsjp(samples: Sample[], cfg: BsjpConfig): BsjpModel {
   );
 
   // 2) Model final untuk dipakai besok: belajar dari SEMUA data
-  const sa = standardize(samples.map((s) => s.x));
-  const Zall = samples.map((s) => z(s.x, sa.mean, sa.std));
-  const mf = trainLogistic(Zall, samples.map((s) => s.yOpen));
-  const mftp = trainLogistic(Zall, samples.map((s) => (s.hitTp ? 1 : 0)));
+  const fitSet = thin(samples, MAX_TRAIN);
+  const sa = standardize(fitSet.map((s) => s.x));
+  const Zall = fitSet.map((s) => z(s.x, sa.mean, sa.std));
+  const mf = trainLogistic(Zall, fitSet.map((s) => s.yOpen));
+  const mftp = trainLogistic(Zall, fitSet.map((s) => (s.hitTp ? 1 : 0)));
 
   return {
-    version: 1,
+    version: MODEL_VERSION,
     features: [...FEATURES],
     mean: sa.mean,
     std: sa.std,
@@ -460,12 +485,14 @@ export interface TimingInfo {
 
 export function bsjpTiming(now: Date): TimingInfo {
   const s = sessionInfo(now);
-  const { minutes, day } = toWib(now);
-  if (s.phase === 'LIBUR') return { ok: false, message: 'Bursa libur. Hasil di bawah memakai data hari bursa terakhir — hanya untuk dipelajari.' };
+  const { minutes, dateStr } = toWib(now);
+  const sellDay = nextTradingDay(dateStr);
+  const gap = calendarGap(dateStr, sellDay);
+  const sellNote = gap >= 3 ? ` Catatan: jual baru bisa ${formatHari(sellDay)} (tertahan ${gap - 1} hari libur/akhir pekan).` : '';
+  if (s.phase === 'LIBUR' || !isTradingDay(dateStr)) return { ok: false, message: `${s.label}. Hasil di bawah memakai data hari bursa terakhir — hanya untuk dipelajari.` };
   if (minutes >= 16 * 60) return { ok: false, message: 'Pasar sudah tutup. Hasil memakai harga penutupan hari ini — beli sore sudah lewat, gunakan untuk evaluasi.' };
-  const start = day === 5 ? 14 * 60 + 30 : 14 * 60 + 30;
-  if (minutes < start) return { ok: false, message: 'Masih terlalu pagi: candle hari ini belum terbentuk. Waktu terbaik scan BSJP 15.00–15.45 WIB.' };
-  return { ok: true, message: 'Waktu yang tepat untuk BSJP. Beli sebelum 15.50, jual besok pagi.' };
+  if (minutes < 14 * 60 + 30) return { ok: false, message: 'Masih terlalu pagi: candle hari ini belum terbentuk. Waktu terbaik scan BSJP 15.00–15.45 WIB.' };
+  return { ok: true, message: `Waktu yang tepat untuk BSJP. Beli sebelum 15.50, jual ${formatHari(sellDay)} pagi.${sellNote}` };
 }
 
 export interface BsjpSettings {
@@ -482,13 +509,21 @@ export function screenBsjp(
   settings: BsjpSettings,
   now: Date = new Date()
 ): BsjpResult | null {
+  if (!isModelCompatible(model)) return null;
   const prep = prepareSeries(input.daily, input.intraday, now);
   if (!prep) return null;
-  const c = prep.all;
+  const c = prep.all.map((k) => ({ ...k }));
   const t = c.length - 1;
+  // Saat sesi berjalan, volume hari ini belum lengkap: proyeksikan ke volume sehari penuh
+  // supaya setara dengan data latih (yang selalu memakai volume harian penuh).
+  if (prep.live) {
+    const sess = sessionInfo(now);
+    const frac = expectedVolumeFraction(prep.priorDays, sess.minutesElapsed, sess.elapsedFraction);
+    if (frac > 0 && frac < 1) c[t].volume = c[t].volume / frac;
+  }
   const ihPrep = prepareSeries(ihsgDaily, ihsgIntraday, now);
   const ih = ihsgMap(ihPrep ? ihPrep.all : ihsgDaily);
-  const x = featuresAt(c, arraysFor(c), t, ih);
+  const x = featuresAt(c, arraysFor(c), t, ih, nextTradingDay(prep.asOf));
   if (!x) return null;
 
   const zx = z(x, model.mean, model.std);
@@ -513,9 +548,9 @@ export function screenBsjp(
   const gates: string[] = [];
   const avgValue = Math.exp(x[22]) - 1;
   if (avgValue < model.cfg.minValue) gates.push(`Kurang likuid (Rp ${(avgValue / 1e9).toFixed(1)} M/hari)`);
-  if (price < 55) gates.push('Harga terlalu dekat batas bawah Rp50');
+  if (price < 50) warnings.push(`Harga di bawah Rp50: 1 fraksi = ${((1 / price) * 100).toFixed(1)}% — selisih bid/offer sangat berpengaruh`);
   if (x[20] === 1) warnings.push('Tutup di ARA: kalau antrean jual pagi besar, bisa dibuka turun tajam');
-  if (x[19] === 1) warnings.push('Hari Jumat: dijual Senin pagi, ada risiko berita akhir pekan');
+  if (x[19] === 1) warnings.push(`Dijual ${formatHari(nextTradingDay(prep.asOf))} pagi — ada risiko berita selama libur/akhir pekan`);
   if (x[8] > 0.25) warnings.push(`Sudah naik ${(x[8] * 100).toFixed(0)}% dalam 5 hari — rawan ambil untung di pembukaan`);
 
   let lastHourPct: number | null = null;

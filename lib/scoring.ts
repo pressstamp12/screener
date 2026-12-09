@@ -156,8 +156,14 @@ export function prepareSeries(daily: Candle[], intraday: Candle[] | undefined, n
   const todayStr = toWib(now).dateStr;
   const sess = sessionInfo(now);
   const byDate = intraday && intraday.length ? groupByDate(intraday.filter((b) => (b.t ?? 0) <= now.getTime())) : new Map<string, Candle[]>();
-  const todayBars = byDate.get(todayStr) || [];
+  let todayBars = byDate.get(todayStr) || [];
   const marketDone = sess.phase === 'TUTUP' && toWib(now).minutes >= 16 * 60;
+  // Pengaman data: kalau harga intraday tidak nyambung dengan close kemarin (mis. stock split
+  // belum disesuaikan di data 5 menit), jangan dipakai — lebih aman pakai data harian.
+  if (todayBars.length) {
+    const prevDaily = daily.filter((c) => c.date < todayStr).slice(-1)[0];
+    if (prevDaily && Math.abs(todayBars[0].open / prevDaily.close - 1) > 0.4) todayBars = [];
+  }
   const live = todayBars.length > 0 && !marketDone;
 
   let hist: Candle[];
@@ -503,9 +509,14 @@ export function screenStock(
   if (gates.length) score = Math.min(score, 30);
 
   const plan = buildPlan(strategy, { price, atrVal, lv, todayBars, live, limits, settings });
-  if (plan && plan.rr1 < 1.2) {
-    warnings.push(`Risk/reward ke TP1 hanya ${fmt(plan.rr1, 2)} — kurang menarik`);
-    score *= 0.9;
+  if (plan && !gates.length) {
+    if (plan.tp1 <= plan.entry) {
+      warnings.push('Tidak ada ruang ke target: harga sudah mepet batas ARA');
+      score *= 0.7;
+    } else if (plan.rr1 < 1.2) {
+      warnings.push(`Risk/reward ke TP1 hanya ${fmt(plan.rr1, 2)} — kurang menarik`);
+      score *= 0.9;
+    }
   }
 
   score = Math.round(clamp(score, 0, 100));

@@ -18,6 +18,7 @@ export default function WatchlistPage() {
   const [fees, setFees] = useState<FeeConfig>(DEFAULT_FEES);
   const [closing, setClosing] = useState<number | null>(null);
   const [exitPrice, setExitPrice] = useState('');
+  const [buyPrice, setBuyPrice] = useState('');
 
   const load = async () => {
     try {
@@ -62,14 +63,15 @@ export default function WatchlistPage() {
 
   const closeToJournal = async (it: WatchlistItem) => {
     const exit = Number(exitPrice);
+    const buy = Number(buyPrice) || it.entry_plan; // harga beli sebenarnya, bukan rencana
     if (!exit) return;
-    const pl = netPnl(it.entry_plan, exit, it.lot, fees);
-    const gross = (exit - it.entry_plan) * it.lot * 100;
-    const riskPerShare = it.entry_plan - it.sl;
+    const pl = netPnl(buy, exit, it.lot, fees);
+    const gross = (exit - buy) * it.lot * 100;
+    const riskPerShare = buy - it.sl;
     await api.save('trades', {
       ticker: it.ticker,
       strategy: it.strategy,
-      entry_price: it.entry_plan,
+      entry_price: buy,
       exit_price: exit,
       sl: it.sl,
       tp: it.tp,
@@ -84,6 +86,7 @@ export default function WatchlistPage() {
     await remove(it.id);
     setClosing(null);
     setExitPrice('');
+    setBuyPrice('');
   };
 
   return (
@@ -142,18 +145,30 @@ export default function WatchlistPage() {
             {it.note && <div className="text-[11px] text-zinc-500">Alasan: {it.note}</div>}
             {closing === it.id ? (
               <div className="flex gap-2">
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  placeholder="Harga jual"
-                  value={exitPrice}
-                  onChange={(e) => setExitPrice(e.target.value)}
-                  className="flex-1 bg-[#0F0F0F] border border-[#2A2A2A] rounded-xl px-3 py-2 text-sm"
-                />
-                <button onClick={() => closeToJournal(it)} className="px-4 rounded-xl bg-[#00C853] text-black text-sm font-bold">
+                <label className="flex-1">
+                  <span className="text-[10px] text-zinc-500">Harga beli sebenarnya</span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    value={buyPrice}
+                    onChange={(e) => setBuyPrice(e.target.value)}
+                    className="w-full bg-[#0F0F0F] border border-[#2A2A2A] rounded-xl px-3 py-2 text-sm"
+                  />
+                </label>
+                <label className="flex-1">
+                  <span className="text-[10px] text-zinc-500">Harga jual</span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    value={exitPrice}
+                    onChange={(e) => setExitPrice(e.target.value)}
+                    className="w-full bg-[#0F0F0F] border border-[#2A2A2A] rounded-xl px-3 py-2 text-sm"
+                  />
+                </label>
+                <button onClick={() => closeToJournal(it)} className="self-end px-4 py-2 rounded-xl bg-[#00C853] text-black text-sm font-bold">
                   Simpan
                 </button>
-                <button onClick={() => setClosing(null)} className="px-3 rounded-xl bg-[#232323] text-sm">
+                <button onClick={() => setClosing(null)} className="self-end px-3 py-2 rounded-xl bg-[#232323] text-sm">
                   Batal
                 </button>
               </div>
@@ -162,6 +177,7 @@ export default function WatchlistPage() {
                 <button
                   onClick={() => {
                     setClosing(it.id);
+                    setBuyPrice(String(it.entry_plan));
                     setExitPrice(px ? String(Math.round(px)) : '');
                   }}
                   className="flex-1 flex items-center justify-center gap-1.5 text-xs py-2 rounded-xl bg-[#232323]"

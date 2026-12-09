@@ -111,3 +111,27 @@ describe('alasan BSJP sesuai nilai', () => {
     expect(res.reasonsDown).toContain('Turun dalam 5 hari terakhir');
   });
 });
+
+describe('BSJP: libur & versi model', () => {
+  it('fitur longGap = 1 bila jual tertahan libur/akhir pekan', () => {
+    const ih = ihsgMap(ihsg);
+    const c = makeStock(3, true);
+    const arr = { ema20: ema(c.map((k) => k.close), 20), rsi14: rsi(c.map((k) => k.close), 14), atr14: atr(c, 14) };
+    const j = FEATURES.indexOf('longGap');
+    const t = 300;
+    const d = c[t].date;
+    const plus = (n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+    expect(featuresAt(c, arr, t, ih, plus(1))![j]).toBe(0);
+    expect(featuresAt(c, arr, t, ih, plus(4))![j]).toBe(1);
+  });
+
+  it('model versi lama ditolak (minta latih ulang)', async () => {
+    const { isModelCompatible } = await import('@/lib/bsjp');
+    const ih = ihsgMap(ihsg);
+    const m = trainBsjp([1, 2, 3, 4, 5, 6].flatMap((s) => buildSamples(`P${s}`, makeStock(s, true), ih, DEFAULT_BSJP)), DEFAULT_BSJP);
+    expect(isModelCompatible(m)).toBe(true);
+    const old = { ...m, version: 1, features: m.features.map((f) => (f === 'longGap' ? 'friday' : f)) };
+    expect(isModelCompatible(old)).toBe(false);
+    expect(screenBsjp({ ticker: 'P1', daily: makeStock(1, true) }, ihsg, undefined, old, { modal: 1e7, riskPct: 1, fees: DEFAULT_BSJP.fees }, wib('2026-11-27', 17))).toBeNull();
+  });
+});

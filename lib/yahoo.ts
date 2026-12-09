@@ -165,3 +165,32 @@ export async function mapLimit<T, R>(items: T[], limit: number, fn: (x: T) => Pr
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return out;
 }
+
+export interface SymbolHit {
+  ticker: string;
+  name: string;
+}
+
+/** Cari saham IDX berdasarkan kode atau nama perusahaan (Yahoo search). */
+export async function searchYahoo(q: string): Promise<SymbolHit[]> {
+  const ck = await getCookie();
+  let lastErr: Error = new Error('Pencarian gagal');
+  for (const host of HOSTS) {
+    try {
+      const url = `${host}/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=20&newsCount=0&listsCount=0&lang=id-ID&region=ID`;
+      const headers = { ...HEADERS };
+      if (ck) headers.Cookie = ck;
+      const res = await fetchTimeout(url, { headers }, 6000);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const j = await res.json();
+      const quotes: { symbol?: string; shortname?: string; longname?: string; quoteType?: string }[] = j?.quotes || [];
+      return quotes
+        .filter((x) => x.symbol?.endsWith('.JK') && (!x.quoteType || x.quoteType === 'EQUITY'))
+        .map((x) => ({ ticker: cleanTicker(x.symbol!), name: x.longname || x.shortname || cleanTicker(x.symbol!) }))
+        .filter((x) => /^[A-Z]{4}$/.test(x.ticker));
+    } catch (e) {
+      lastErr = e instanceof Error ? e : new Error(String(e));
+    }
+  }
+  throw lastErr;
+}
