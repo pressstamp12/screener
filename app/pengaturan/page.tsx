@@ -9,8 +9,10 @@ export default function PengaturanPage() {
   const [s, setS] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [universeText, setUniverseText] = useState('');
   const [syariahText, setSyariahText] = useState('');
-  const [status, setStatus] = useState<{ db: boolean; dbConfigured?: boolean; keyKind?: string; auth: boolean } | null>(null);
+  const [status, setStatus] = useState<{ db: boolean; dbConfigured?: boolean; keyKind?: string; auth: boolean; telegram?: boolean; cron?: boolean } | null>(null);
   const [msg, setMsg] = useState('');
+  const [tgMsg, setTgMsg] = useState('');
+  const [tgBusy, setTgBusy] = useState(false);
 
   useEffect(() => {
     const cur = loadSettings();
@@ -53,6 +55,22 @@ export default function PengaturanPage() {
     setTimeout(() => setMsg(''), 3000);
   };
 
+  const testTelegram = async () => {
+    setTgBusy(true);
+    setTgMsg('Memindai & mengirim… (±30–60 detik)');
+    try {
+      const res = await fetch('/api/cron/bsjp?test=1');
+      const j = await res.json();
+      if (!res.ok) setTgMsg(`Gagal: ${j.error || res.status}`);
+      else if (j.sent) setTgMsg(`Terkirim ke Telegram. ${j.picks.length ? `Sinyal: ${j.picks.join(', ')}` : 'Tidak ada sinyal BELI SORE saat ini.'}`);
+      else setTgMsg(j.sendError ? `Scan selesai tapi Telegram gagal: ${j.sendError}` : 'Scan selesai, tapi Telegram belum dikonfigurasi.');
+    } catch {
+      setTgMsg('Gagal menghubungi server');
+    } finally {
+      setTgBusy(false);
+    }
+  };
+
   const logout = async () => {
     await fetch('/api/logout', { method: 'POST' });
     window.location.href = '/login';
@@ -79,6 +97,29 @@ export default function PengaturanPage() {
           />
         </div>
       )}
+
+      <Section title="Notifikasi Telegram (sinyal BSJP otomatis ±15.20)">
+        {status && (
+          <div className="space-y-1 text-xs">
+            <StatusRow ok={Boolean(status.telegram)} okText="Bot Telegram terhubung" badText="Bot Telegram belum diatur" />
+            <StatusRow ok={Boolean(status.cron)} okText="Jadwal otomatis siap (CRON_SECRET)" badText="CRON_SECRET belum diisi — jadwal otomatis belum aktif" />
+          </div>
+        )}
+        <details className="text-xs text-zinc-400">
+          <summary className="cursor-pointer text-zinc-300">Cara mengatur (sekali saja, ±10 menit)</summary>
+          <ol className="list-decimal ml-4 mt-2 space-y-1">
+            <li>Di Telegram, chat <b>@BotFather</b> → ketik <code>/newbot</code> → ikuti langkahnya → salin <b>token</b>.</li>
+            <li>Kirim pesan apa saja ke bot baru Anda, lalu buka <code>https://api.telegram.org/bot&lt;TOKEN&gt;/getUpdates</code> → salin angka <b>chat.id</b>.</li>
+            <li>Vercel → Environment Variables: isi <code>TELEGRAM_BOT_TOKEN</code>, <code>TELEGRAM_CHAT_ID</code>, dan <code>CRON_SECRET</code> (teks acak panjang) → Redeploy.</li>
+            <li>GitHub repo → Settings → Secrets and variables → Actions: tambah <code>APP_URL</code> (alamat aplikasi) dan <code>CRON_SECRET</code> (sama dengan di Vercel).</li>
+            <li>Tekan tombol tes di bawah.</li>
+          </ol>
+        </details>
+        <button onClick={testTelegram} disabled={tgBusy} className="w-full py-2.5 rounded-xl bg-[#232323] text-sm font-semibold disabled:opacity-60">
+          {tgBusy ? 'Mengirim…' : 'Kirim tes sekarang'}
+        </button>
+        {tgMsg && <p className="text-xs text-zinc-300">{tgMsg}</p>}
+      </Section>
 
       <Section title="Modal & risiko">
         <Field label="Modal trading (Rp)">

@@ -7,8 +7,8 @@ import BsjpCard from '@/components/BsjpCard';
 import ResultCard from '@/components/ResultCard';
 import SearchBox from '@/components/SearchBox';
 import { isSyariahTicker } from '@/data/syariah-list';
-import { isModelCompatible, screenBsjp } from '@/lib/bsjp';
-import { AppSettings, api, DEFAULT_APP_SETTINGS, fetchSeries, loadBsjpModel, loadCalibration, loadSettings, saveSettings } from '@/lib/client';
+import { DayContext, isModelCompatible, MarketContext, screenBsjp } from '@/lib/bsjp';
+import { AppSettings, api, cache, DEFAULT_APP_SETTINGS, fetchSeries, loadBsjpModel, loadCalibration, loadSettings, saveSettings } from '@/lib/client';
 import { ema } from '@/lib/indicators';
 import { applyNews, lookupCalibration, marketRegime, screenStock } from '@/lib/scoring';
 import type { StockSeries, TickerNewsBundle } from '@/lib/types';
@@ -54,7 +54,15 @@ export default function SahamPage({ params }: { params: { ticker: string } }) {
   const input = useMemo(() => (series ? { ticker, name: series.name, daily: series.daily, intraday: series.intraday } : null), [series, ticker]);
   const [model, setModel] = useState<ReturnType<typeof loadBsjpModelSafe>>(null);
   useEffect(() => setModel(loadBsjpModelSafe()), []);
-  const bsjp = useMemo(() => (input && ihsg && model ? screenBsjp(input, ihsg.daily, ihsg.intraday, model, settings.screen, now) : null), [input, ihsg, model, settings.screen, now]);
+  // Konteks pasar dari scan terakhir (kalau tanggalnya sama dengan data saham ini)
+  const ctx = useMemo<MarketContext | undefined>(() => {
+    const c = cache.get<{ date: string; ctx: DayContext }>('sc2_ctx_today');
+    return c ? new Map([[c.date, c.ctx]]) : undefined;
+  }, []);
+  const bsjp = useMemo(
+    () => (input && ihsg && model ? screenBsjp(input, ihsg.daily, ihsg.intraday, model, settings.screen, now, ctx) : null),
+    [input, ihsg, model, settings.screen, now, ctx]
+  );
   const dt = useMemo(() => (input ? screenStock(input, 'DAYTRADE', regime, settings.screen, now) : null), [input, regime, settings.screen, now]);
   const reb = useMemo(() => (input ? screenStock(input, 'REBOUND', regime, settings.screen, now) : null), [input, regime, settings.screen, now]);
 

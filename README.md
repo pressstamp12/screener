@@ -10,6 +10,16 @@ Pertanyaan yang dijawab: *kalau saya beli di harga penutupan hari ini, seberapa 
 - **Diuji jujur:** belajar dari 70% periode awal, dinilai di 30% periode terakhir yang tidak pernah dilihat. Label **BELI SORE** hanya muncul jika di data uji terbukti untung setelah biaya (win ≥ 55%, rata-rata > 0). Kalau tidak terbukti, aplikasi mengatakannya terus terang dan tidak memberi sinyal beli.
 - **Pemakaian:** latih model sekali (tombol *Latih Model BSJP*, ±1–2 menit), ulangi seminggu sekali. Scan pukul **15.00–15.45 WIB**. Besok pasang jual di target sejak pra-pembukaan; kalau dibuka di bawah batas cut loss atau sampai 10.00 belum kena target, jual di harga pasar.
 
+## BSJP v3: model lebih kuat & uji lebih jujur
+- **Dua jenis model** dilatih dan dibandingkan otomatis: linear dan **Gradient Boosting** (pohon keputusan bertingkat, bisa menangkap pola gabungan seperti "tutup kuat + volume ramai + sektor naik"). Yang lebih bagus di data validasi yang dipakai.
+- **Faktor konteks pasar** dihitung dari seluruh universe: kekuatan relatif terhadap pasar (hari ini & 5 hari), breadth (porsi saham naik), momentum sektor, posisi close terhadap harga rata-rata hari itu, gap pembukaan.
+- **Pembagian data 60/20/20:** belajar → validasi (memilih model & ambang BELI SORE) → uji akhir. Angka yang ditampilkan berasal dari periode uji yang tidak dipakai untuk keputusan apa pun.
+
+## Notifikasi Telegram otomatis
+`/api/cron/bsjp` memindai universe di server, mengirim sinyal BELI SORE ke Telegram, dan mencatat prediksi ke Rapor. Dijalankan GitHub Actions (`.github/workflows/bsjp-alert.yml`) tiap hari bursa ±15.20 WIB.
+
+Env Vercel: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `CRON_SECRET`. Secret GitHub Actions: `APP_URL`, `CRON_SECRET`. Panduan langkah demi langkah ada di menu **Atur**.
+
 ## Cari emiten & daftar scan
 - Kotak **cari emiten** di Screener: ketik kode (BUMI) atau nama perusahaan (bank rakyat). Bisa untuk saham IDX mana pun, tidak terbatas daftar scan. Halaman analisa menampilkan grafik 6 bulan, BSJP, Day Trade, Rebound, dan berita.
 - **Daftar scan** bisa diganti di Atur: 99 saham likuid (default), semua saham syariah DES, atau gabungan. Saham bisa ditambah/hapus satu per satu dari halaman analisa.

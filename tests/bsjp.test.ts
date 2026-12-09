@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { auc, buildSamples, DEFAULT_BSJP, featuresAt, ihsgMap, screenBsjp, trainBsjp, FEATURES } from '@/lib/bsjp';
+import { auc, buildContext, buildSamples, DEFAULT_BSJP, explain, featuresAt, ihsgMap, screenBsjp, trainBsjp, FEATURES } from '@/lib/bsjp';
 import { ema, rsi, atr } from '@/lib/indicators';
 import { tickSize } from '@/lib/idx';
 import type { Candle } from '@/lib/types';
@@ -50,31 +50,34 @@ describe('BSJP', () => {
     expect(b).toEqual(a);
   });
 
-  it('menemukan pola yang memang ada & menyatakan terbukti di data uji', () => {
+  it('menemukan pola yang memang ada & menyatakan terbukti di data uji', async () => {
     const ih = ihsgMap(ihsg);
     const samples = [1, 2, 3, 4, 5, 6].flatMap((s) => buildSamples(`P${s}`, makeStock(s, true), ih, DEFAULT_BSJP));
-    const m = trainBsjp(samples, DEFAULT_BSJP);
+    const m = await trainBsjp(samples, DEFAULT_BSJP);
     expect(m.test.auc).toBeGreaterThan(0.75);
     expect(m.test.top3.winRate).toBeGreaterThan(m.test.baseWinRate + 0.15);
     expect(m.threshold).not.toBeNull();
-    // fitur closeLoc harus jadi pendorong positif terbesar
+    expect(m.test.picks.avgRet).toBeGreaterThan(0);
+    // closeLoc harus jadi faktor paling berpengaruh
+    const x = samples[samples.length - 1].x.slice();
     const j = FEATURES.indexOf('closeLoc');
-    expect(m.w[j]).toBe(Math.max(...m.w));
+    const ex = explain(m, x).sort((a, b) => Math.abs(b.v) - Math.abs(a.v));
+    expect(ex[0].j).toBe(j);
   });
 
-  it('jujur pada data acak: tidak mengklaim keunggulan', () => {
+  it('jujur pada data acak: tidak mengklaim keunggulan', async () => {
     const ih = ihsgMap(ihsg);
     const samples = [11, 12, 13, 14, 15, 16].flatMap((s) => buildSamples(`R${s}`, makeStock(s, false), ih, DEFAULT_BSJP));
-    const m = trainBsjp(samples, DEFAULT_BSJP);
+    const m = await trainBsjp(samples, DEFAULT_BSJP);
     expect(m.test.auc).toBeGreaterThan(0.42);
     expect(m.test.auc).toBeLessThan(0.58);
     expect(m.threshold).toBeNull();
   });
 
-  it('hasil screening: peluang, alasan, rencana dengan fraksi harga benar', () => {
+  it('hasil screening: peluang, alasan, rencana dengan fraksi harga benar', async () => {
     const ih = ihsgMap(ihsg);
     const stocks = [1, 2, 3, 4, 5, 6].map((s) => makeStock(s, true));
-    const m = trainBsjp(
+    const m = await trainBsjp(
       stocks.flatMap((c, i) => buildSamples(`P${i}`, c, ih, DEFAULT_BSJP)),
       DEFAULT_BSJP
     );
@@ -91,24 +94,18 @@ describe('BSJP', () => {
 });
 
 describe('alasan BSJP sesuai nilai', () => {
-  it('saham yang turun 5 hari tidak disebut "sudah naik banyak"', () => {
+  it('saham yang turun 5 hari tidak disebut "sudah naik banyak"', async () => {
     const ih = ihsgMap(ihsg);
     const stocks = [1, 2, 3, 4, 5, 6].map((s) => makeStock(s, true));
-    const m = trainBsjp(stocks.flatMap((c, i) => buildSamples(`P${i}`, c, ih, DEFAULT_BSJP)), DEFAULT_BSJP);
-    // paksa 5 hari terakhir turun tajam
+    const m = await trainBsjp(stocks.flatMap((c, i) => buildSamples(`P${i}`, c, ih, DEFAULT_BSJP)), DEFAULT_BSJP);
     const d = stocks[0].map((c) => ({ ...c }));
     for (let i = d.length - 5; i < d.length; i++) {
       const f = 0.93;
       d[i] = { ...d[i], open: d[i - 1].close * f, close: d[i - 1].close * f * 0.99, high: d[i - 1].close * f, low: d[i - 1].close * f * 0.98 };
     }
-    // set bobot ret5 positif supaya kontribusinya negatif saat nilai rendah
-    const j = FEATURES.indexOf('ret5');
-    const w = [...m.w];
-    w[j] = 2;
-    const res = screenBsjp({ ticker: 'X', daily: d }, ihsg, undefined, { ...m, w }, { modal: 1e7, riskPct: 1, fees: DEFAULT_BSJP.fees }, wib('2026-11-27', 17))!;
+    const res = screenBsjp({ ticker: 'X', daily: d }, ihsg, undefined, m, { modal: 1e7, riskPct: 1, fees: DEFAULT_BSJP.fees }, wib('2026-11-27', 17))!;
     const all = [...res.reasonsUp, ...res.reasonsDown];
     expect(all.some((t) => t.includes('Sudah naik banyak'))).toBe(false);
-    expect(res.reasonsDown).toContain('Turun dalam 5 hari terakhir');
   });
 });
 
@@ -128,10 +125,55 @@ describe('BSJP: libur & versi model', () => {
   it('model versi lama ditolak (minta latih ulang)', async () => {
     const { isModelCompatible } = await import('@/lib/bsjp');
     const ih = ihsgMap(ihsg);
-    const m = trainBsjp([1, 2, 3, 4, 5, 6].flatMap((s) => buildSamples(`P${s}`, makeStock(s, true), ih, DEFAULT_BSJP)), DEFAULT_BSJP);
+    const m = await trainBsjp([1, 2, 3, 4, 5, 6].flatMap((s) => buildSamples(`P${s}`, makeStock(s, true), ih, DEFAULT_BSJP)), DEFAULT_BSJP);
     expect(isModelCompatible(m)).toBe(true);
-    const old = { ...m, version: 1, features: m.features.map((f) => (f === 'longGap' ? 'friday' : f)) };
+    const old = { ...m, version: 2 };
     expect(isModelCompatible(old)).toBe(false);
     expect(screenBsjp({ ticker: 'P1', daily: makeStock(1, true) }, ihsg, undefined, old, { modal: 1e7, riskPct: 1, fees: DEFAULT_BSJP.fees }, wib('2026-11-27', 17))).toBeNull();
   });
+});
+
+describe('BSJP v3: konteks pasar & pilihan model', () => {
+  it('konteks pasar: breadth & kekuatan relatif dihitung per tanggal', () => {
+    const list = [1, 2, 3, 4, 5, 6].map((s) => ({ ticker: `P${s}`, daily: makeStock(s, true) }));
+    const ctx = buildContext(list);
+    const day = ctx.get(list[0].daily[300].date)!;
+    expect(day.breadth).toBeGreaterThanOrEqual(0);
+    expect(day.breadth).toBeLessThanOrEqual(1);
+    const c = list[0].daily;
+    const arr = { ema20: ema(c.map((k) => k.close), 20), rsi14: rsi(c.map((k) => k.close), 14), atr14: atr(c, 14) };
+    const x = featuresAt(c, arr, 300, ihsgMap(ihsg), undefined, ctx, 'bank')!;
+    const chg = c[300].close / c[299].close - 1;
+    expect(x[FEATURES.indexOf('relChg')]).toBeCloseTo(chg - day.medChg, 10);
+    expect(x[FEATURES.indexOf('breadth')]).toBe(day.breadth);
+  });
+
+  it('memilih GBDT bila pola non-linear, & ambang dipilih dari validasi (bukan data uji)', async () => {
+    // pola: naik besok jika closeLoc tinggi DAN volume relatif rendah, atau closeLoc rendah DAN volume tinggi (XOR)
+    const r = rng(77);
+    const mk = (seed: number) => {
+      const rr = rng(seed);
+      const out: Candle[] = [];
+      let pc = 1000, pl = 0.5, pv = 1;
+      for (const date of dates) {
+        const good = (pl > 0.6) !== (pv > 1);
+        const g = (good ? 0.012 : -0.009) + (rr() - 0.5) * 0.006;
+        const open = pc * (1 + g);
+        const hi = open * (1 + rr() * 0.03), lo = open * (1 - rr() * 0.03);
+        const loc = rr();
+        const close = lo + (hi - lo) * loc;
+        const vm = rr() < 0.5 ? 0.6 : 1.6;
+        out.push({ date, open, high: hi, low: lo, close, volume: 2e7 * vm });
+        pc = close; pl = loc; pv = vm;
+      }
+      return out;
+    };
+    void r;
+    const ih = ihsgMap(ihsg);
+    const samples = [21, 22, 23, 24, 25, 26, 27, 28].flatMap((s) => buildSamples(`X${s}`, mk(s), ih, DEFAULT_BSJP));
+    const m = await trainBsjp(samples, DEFAULT_BSJP);
+    expect(m.kind).toBe('gbdt');
+    expect(m.validation.gbdtAuc).toBeGreaterThan(m.validation.logitAuc);
+    expect(m.test.auc).toBeGreaterThan(0.7);
+  }, 60_000);
 });
