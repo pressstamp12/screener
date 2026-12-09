@@ -115,3 +115,23 @@ describe('screenStock', () => {
     expect(withReg.score).toBeLessThan(noReg.score);
   });
 });
+
+describe('pengaman data', () => {
+  it('intraday yang tidak nyambung dengan data harian diabaikan', () => {
+    const up = uptrendDaily();
+    const lastClose = up[up.length - 1].close;
+    const bad = makeIntradayDay(TODAY, lastClose * 5, () => 0, 500_000, 10 * 60 + 30); // 5x lipat: data rusak/split
+    const p = prepareSeries(up, bad, wib(TODAY, 10, 30))!;
+    expect(p.live).toBe(false);
+    const r = screenStock({ ticker: 'X', daily: up, intraday: bad }, 'DAYTRADE', null, settings, wib(TODAY, 10, 30))!;
+    expect(Math.abs(r.changePct)).toBeLessThan(40);
+  });
+
+  it('tidak pernah menampilkan risk/reward negatif', () => {
+    const up = uptrendDaily();
+    for (const strat of ['DAYTRADE', 'REBOUND'] as const) {
+      const r = screenStock({ ticker: 'UP', daily: up }, strat, null, settings, wib(TODAY, 17))!;
+      expect(r.warnings.some((w) => /Risk\/reward ke TP1 hanya -/.test(w))).toBe(false);
+    }
+  });
+});

@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { Brain, Loader2 } from 'lucide-react';
-import { buildSamples, BsjpModel, DEFAULT_BSJP, ihsgMap, Sample, trainBsjp } from '@/lib/bsjp';
+import { buildContext, buildSamples, BsjpModel, DEFAULT_BSJP, ihsgMap, Sample, trainBsjp } from '@/lib/bsjp';
 import { AppSettings, fetchSeries, saveBsjpModel } from '@/lib/client';
 
 const pct = (v: number, d = 0) => `${(v * 100).toFixed(d)}%`;
@@ -28,13 +28,15 @@ export default function BsjpTrainer({ settings, onTrained, compact }: { settings
         onProgress: (d, t) => setPhase(`Mengambil data 2 tahun ${d}/${t} saham`),
       });
       if (series.length < 10) throw new Error('Data saham yang berhasil diambil terlalu sedikit. Coba lagi beberapa saat.');
+      setPhase('Menghitung konteks pasar harian');
+      await new Promise((r) => setTimeout(r, 30));
+      const ctx = buildContext(series);
       setPhase('Menyusun contoh dari histori');
       await new Promise((r) => setTimeout(r, 30));
       const samples: Sample[] = [];
-      for (const s of series) samples.push(...buildSamples(s.ticker, s.daily, ih, cfg));
-      setPhase(`Belajar dari ${samples.length.toLocaleString('id-ID')} contoh (±10–30 detik)`);
-      await new Promise((r) => setTimeout(r, 30));
-      const model = trainBsjp(samples, cfg);
+      for (const s of series) samples.push(...buildSamples(s.ticker, s.daily, ih, cfg, ctx));
+      const n = samples.length.toLocaleString('id-ID');
+      const model = await trainBsjp(samples, cfg, (m) => setPhase(`${m} (${n} contoh)`));
       await saveBsjpModel(model);
       onTrained(model);
     } catch (e) {
@@ -51,7 +53,7 @@ export default function BsjpTrainer({ settings, onTrained, compact }: { settings
         {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <Brain className="w-5 h-5" />}
         {busy ? phase : 'LATIH MODEL BSJP'}
       </button>
-      {!busy && <p className="text-xs text-zinc-500">Mengunduh 2 tahun data {settings.universe.length} saham lalu belajar. Sekitar 1–2 menit. Ulangi seminggu sekali.</p>}
+      {!busy && <p className="text-xs text-zinc-500">Mengunduh 2 tahun data {settings.universe.length} saham lalu belajar & menguji 2 jenis model. Sekitar 1–3 menit. Ulangi seminggu sekali.</p>}
       {err && <p className="text-sm text-[#FF3B30]">{err}</p>}
     </div>
   );
@@ -60,8 +62,9 @@ export default function BsjpTrainer({ settings, onTrained, compact }: { settings
 /** Ringkasan kejujuran model: seberapa bagus di data uji yang tidak dipelajarinya. */
 export function BsjpModelSummary({ m }: { m: BsjpModel }) {
   const t = m.test;
-  const edge = m.threshold !== null;
+  const edge = m.threshold !== null && t.picks.n > 0 && t.picks.avgRet > 0;
   const days = Math.max(1, Math.round((Date.now() - new Date(m.trainedAt).getTime()) / 86_400_000));
+  const v = m.validation;
   return (
     <div className="bg-[#1A1A1A] border border-[#2A2A2A] rounded-2xl p-4 space-y-3">
       <div className="text-xs text-zinc-500">
@@ -70,25 +73,28 @@ export function BsjpModelSummary({ m }: { m: BsjpModel }) {
       <div className={`rounded-xl p-3 text-sm ${edge ? 'bg-[#00C853]/10 text-[#00C853]' : 'bg-[#FF3B30]/10 text-[#FF3B30]'}`}>
         {edge ? (
           <>
-            <b>Terbukti di data uji.</b> Dengan peluang ≥ {pct(m.threshold!)} hasilnya menguntungkan pada periode {t.testFrom} s/d {t.testTo}, yang tidak dipakai saat belajar.
+            <b>Terbukti di data uji.</b> Ikut sinyal BELI SORE (peluang ≥ {pct(m.threshold!)}, maks 3 saham/hari) pada {t.testFrom} s/d {t.testTo} — periode yang tidak dipakai saat belajar maupun saat memilih ambang.
           </>
         ) : (
           <>
-            <b>Belum terbukti.</b> Di data uji, model belum menemukan pola yang cukup menguntungkan setelah biaya. Jangan BSJP berdasarkan aplikasi ini dulu — latih ulang minggu depan atau tambah jumlah saham.
+            <b>Belum terbukti.</b> Di data uji, sinyal belum cukup menguntungkan setelah biaya. Aplikasi tidak akan memberi label BELI SORE. Latih ulang minggu depan atau perluas daftar saham.
           </>
         )}
       </div>
       <div className="grid grid-cols-2 gap-2 text-center">
         <Box label="Beli acak (semua saham)" value={pct(t.baseWinRate)} sub={`rata-rata ${(t.baseAvgRet * 100).toFixed(2)}%`} />
         <Box
-          label="Ikut 3 teratas (peluang ≥50%)"
-          value={t.top3.n ? pct(t.top3.winRate) : '—'}
-          sub={t.top3.n ? `rata-rata ${(t.top3.avgRet * 100).toFixed(2)}% · ${t.top3.tradeDays} hari trading` : 'tidak ada sinyal'}
-          good={t.top3.n ? t.top3.avgRet > 0 : undefined}
+          label="Ikut sinyal BELI SORE"
+          value={t.picks.n ? pct(t.picks.winRate) : '—'}
+          sub={t.picks.n ? `rata-rata ${(t.picks.avgRet * 100).toFixed(2)}% · ${t.picks.n} trade · ${t.picks.tradeDays} hari` : 'tidak ada sinyal'}
+          good={t.picks.n ? t.picks.avgRet > 0 : undefined}
         />
       </div>
       <p className="text-[11px] text-zinc-500">
         Persentase = seberapa sering untung jika dijual saat pembukaan besok, sudah dipotong biaya. Hari uji: {t.testDays}. Skor pembeda (AUC) {t.auc.toFixed(2)} — 0,50 artinya sama dengan menebak.
+      </p>
+      <p className="text-[11px] text-zinc-500">
+        Model dipakai: <b className="text-zinc-300">{m.kind === 'gbdt' ? 'Gradient Boosting' : 'Linear'}</b> (dipilih otomatis di data validasi: linear AUC {v.logitAuc.toFixed(2)}, boosting AUC {v.gbdtAuc.toFixed(2)}).
       </p>
       <div>
         <div className="text-xs font-semibold text-zinc-300 mb-1.5">Peluang menurut model vs kenyataan di data uji</div>

@@ -12,8 +12,10 @@
  * lalu dinilai pada 30% periode terakhir yang tidak pernah dilihatnya.
  */
 import { atr, clamp, ema, rsi } from './indicators';
-import { arLimits, DEFAULT_FEES, FeeConfig, LOT_SIZE, roundToTick, sessionInfo, tickSize, toWib } from './idx';
-import { prepareSeries } from './scoring';
+import { arLimits, calendarGap, DEFAULT_FEES, FeeConfig, formatHari, isTradingDay, LOT_SIZE, nextTradingDay, roundToTick, sessionInfo, tickSize, toWib } from './idx';
+import { expectedVolumeFraction, prepareSeries } from './scoring';
+import { GbdtModel, predictGbdt, trainGbdt } from './gbdt';
+import { getTickerMeta } from '@/data/syariah-list';
 import type { Candle } from './types';
 
 // ------------------------------------------------------------------ Fitur
@@ -38,10 +40,16 @@ export const FEATURES = [
   'ihsgChg',
   'ihsgCloseLoc',
   'ihsgDistEma20',
-  'friday', // akhir pekan di antara beli & jual
+  'longGap', // akhir pekan / libur di antara beli & jual (≥3 hari kalender)
   'nearAra', // tutup di/dekat ARA
   'logPrice',
   'logValue', // likuiditas
+  'typPos', // close vs harga rata-rata hari itu (dalam ATR) — proksi VWAP
+  'gapToday', // gap pembukaan hari ini
+  'relChg', // perubahan hari ini dikurangi median pasar (kekuatan relatif)
+  'breadth', // porsi saham universe yang naik hari ini
+  'sectorRel', // rata-rata perubahan sektornya dikurangi median pasar
+  'relRet5', // return 5 hari dikurangi median pasar
 ] as const;
 
 export type FeatureName = (typeof FEATURES)[number];
@@ -67,11 +75,63 @@ export const FEATURE_LABEL: Record<FeatureName, [string, string]> = {
   ihsgChg: ['IHSG naik hari ini', 'IHSG turun hari ini'],
   ihsgCloseLoc: ['IHSG ditutup kuat', 'IHSG ditutup lemah'],
   ihsgDistEma20: ['IHSG di atas EMA20', 'IHSG di bawah EMA20'],
-  friday: ['Hari Jumat: tertahan akhir pekan', ''],
+  longGap: ['Tertahan akhir pekan/libur sebelum bisa dijual', ''],
   nearAra: ['Tutup di/dekat ARA', ''],
   logPrice: ['Harga saham relatif tinggi', 'Harga saham relatif rendah'],
   logValue: ['Sangat likuid', 'Kurang likuid'],
+  typPos: ['Ditutup di atas harga rata-rata hari ini', 'Ditutup di bawah harga rata-rata hari ini'],
+  gapToday: ['Hari ini dibuka gap naik', 'Hari ini dibuka gap turun'],
+  relChg: ['Lebih kuat dari pasar hari ini', 'Lebih lemah dari pasar hari ini'],
+  breadth: ['Mayoritas saham naik hari ini', 'Mayoritas saham turun hari ini'],
+  sectorRel: ['Sektornya sedang kuat', 'Sektornya sedang lemah'],
+  relRet5: ['Lebih kuat dari pasar 5 hari terakhir', 'Lebih lemah dari pasar 5 hari terakhir'],
 };
+
+// ------------------------------------------------------------------ Konteks pasar
+
+export interface DayContext {
+  medChg: number;
+  breadth: number;
+  medRet5: number;
+  sectors: Record<string, number>; // rata-rata perubahan per sektor
+}
+export type MarketContext = Map<string, DayContext>;
+
+function median(a: number[]): number {
+  if (!a.length) return 0;
+  const s = [...a].sort((x, y) => x - y);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+/** Ringkasan pasar per tanggal dari seluruh saham universe (untuk fitur relatif). */
+export function buildContext(list: { ticker: string; daily: Candle[] }[]): MarketContext {
+  const byDate = new Map<string, { chg: number[]; ret5: number[]; sec: Map<string, number[]> }>();
+  for (const { ticker, daily } of list) {
+    const sector = getTickerMeta(ticker).sector;
+    for (let t = 5; t < daily.length; t++) {
+      const d = daily[t];
+      if (d.volume <= 0 || !(daily[t - 1].close > 0)) continue;
+      const chg = d.close / daily[t - 1].close - 1;
+      if (!Number.isFinite(chg) || Math.abs(chg) > 0.5) continue;
+      const e: { chg: number[]; ret5: number[]; sec: Map<string, number[]> } = byDate.get(d.date) || { chg: [], ret5: [], sec: new Map() };
+      e.chg.push(chg);
+      e.ret5.push(d.close / daily[t - 5].close - 1);
+      const arr = e.sec.get(sector) || [];
+      arr.push(chg);
+      e.sec.set(sector, arr);
+      byDate.set(d.date, e);
+    }
+  }
+  const out: MarketContext = new Map();
+  byDate.forEach((e, date) => {
+    if (e.chg.length < 5) return;
+    const sectors: Record<string, number> = {};
+    e.sec.forEach((arr, k) => (sectors[k] = arr.reduce((a, b) => a + b, 0) / arr.length));
+    out.set(date, { medChg: median(e.chg), breadth: e.chg.filter((v) => v > 0).length / e.chg.length, medRet5: median(e.ret5), sectors });
+  });
+  return out;
+}
 
 interface Arrays {
   ema20: number[];
@@ -89,7 +149,15 @@ function dayOfWeek(date: string): number {
 }
 
 /** Fitur pada indeks t (hanya memakai data ≤ t). */
-export function featuresAt(c: Candle[], a: Arrays, t: number, ihsg: Map<string, { chg: number; closeLoc: number; distEma20: number }>): number[] | null {
+export function featuresAt(
+  c: Candle[],
+  a: Arrays,
+  t: number,
+  ihsg: Map<string, { chg: number; closeLoc: number; distEma20: number }>,
+  nextDate?: string,
+  ctx?: MarketContext,
+  sector?: string
+): number[] | null {
   if (t < 60 || t >= c.length) return null;
   const d = c[t];
   const p = c[t - 1];
@@ -137,9 +205,14 @@ export function featuresAt(c: Candle[], a: Arrays, t: number, ihsg: Map<string, 
 
   const ih = ihsg.get(d.date) || { chg: 0, closeLoc: 0.5, distEma20: 0 };
   const lim = arLimits(p.close, new Date(`${d.date}T09:00:00Z`));
+  const chg = d.close / p.close - 1;
+  const ret5 = d.close / c[t - 5].close - 1;
+  const cx = ctx?.get(d.date);
+  const medChg = cx ? cx.medChg : ih.chg;
+  const typical = (d.high + d.low + d.close) / 3;
 
   return [
-    d.close / p.close - 1,
+    chg,
     range > 0 ? (d.close - d.low) / range : 0.5,
     range > 0 ? (d.high - Math.max(d.open, d.close)) / range : 0,
     d.open > 0 ? (d.close - d.open) / d.open : 0,
@@ -147,7 +220,7 @@ export function featuresAt(c: Candle[], a: Arrays, t: number, ihsg: Map<string, 
     d.close / e20 - 1,
     e20 / e20p - 1,
     a.rsi14[t] / 100,
-    d.close / c[t - 5].close - 1,
+    ret5,
     d.close / c[t - 20].close - 1,
     d.close / hi20 - 1,
     a.atr14[t] / d.close,
@@ -158,10 +231,16 @@ export function featuresAt(c: Candle[], a: Arrays, t: number, ihsg: Map<string, 
     ih.chg,
     ih.closeLoc,
     ih.distEma20,
-    dayOfWeek(d.date) === 5 ? 1 : 0,
+    (nextDate ? calendarGap(d.date, nextDate) >= 3 : dayOfWeek(d.date) === 5) ? 1 : 0,
     d.close >= lim.ara - tickSize(d.close) ? 1 : 0,
     Math.log(d.close),
     Math.log(avgVal + 1),
+    (d.close - typical) / a.atr14[t],
+    d.open / p.close - 1,
+    chg - medChg,
+    cx ? cx.breadth : 0.5,
+    cx && sector && cx.sectors[sector] !== undefined ? cx.sectors[sector] - cx.medChg : 0,
+    ret5 - (cx ? cx.medRet5 : 0),
   ];
 }
 
@@ -202,7 +281,8 @@ export interface BsjpConfig {
 
 export const DEFAULT_BSJP: BsjpConfig = { fees: DEFAULT_FEES, tpPct: 0.02, minValue: 2_000_000_000 };
 
-export function buildSamples(ticker: string, daily: Candle[], ih: ReturnType<typeof ihsgMap>, cfg: BsjpConfig): Sample[] {
+export function buildSamples(ticker: string, daily: Candle[], ih: ReturnType<typeof ihsgMap>, cfg: BsjpConfig, ctx?: MarketContext): Sample[] {
+  const sector = getTickerMeta(ticker).sector;
   const a = arraysFor(daily);
   const out: Sample[] = [];
   const feeIn = cfg.fees.buyPct / 100;
@@ -213,7 +293,7 @@ export function buildSamples(ticker: string, daily: Candle[], ih: ReturnType<typ
     if (d.volume <= 0 || nx.volume <= 0) continue; // suspensi / tidak aktif
     const gapDays = (Date.parse(nx.date) - Date.parse(d.date)) / 86_400_000;
     if (gapDays > 7) continue;
-    const x = featuresAt(daily, a, t, ih);
+    const x = featuresAt(daily, a, t, ih, nx.date, ctx, sector);
     if (!x) continue;
     if (Math.exp(x[22]) - 1 < cfg.minValue) continue;
     const buy = d.close * (1 + feeIn);
@@ -226,23 +306,34 @@ export function buildSamples(ticker: string, daily: Candle[], ih: ReturnType<typ
 
 // ------------------------------------------------------------------ Model
 
-export interface BsjpModel {
-  version: 1;
-  features: string[];
+export const MODEL_VERSION = 3;
+
+export interface LogitCore {
+  kind: 'logit';
   mean: number[];
   std: number[];
   w: number[];
   b: number;
-  wTp: number[];
-  bTp: number;
+}
+export type Core = LogitCore | GbdtModel;
+
+export interface BsjpModel {
+  version: number;
+  features: string[];
+  kind: 'logit' | 'gbdt';
+  open: Core; // peluang dibuka naik (untung jika jual di open)
+  tp: Core; // peluang sempat menyentuh target
+  mean: number[]; // rata-rata fitur (untuk penjelasan)
   trainedAt: string;
   samples: number;
   tickers: number;
   from: string;
   to: string;
-  threshold: number | null; // peluang minimum yang terbukti menguntungkan di data uji
-  test: BsjpEvaluation;
+  threshold: number | null; // dipilih di data VALIDASI
+  test: BsjpEvaluation; // dinilai di data UJI yang terpisah
+  validation: { logitAuc: number; gbdtAuc: number; logitTop: number; gbdtTop: number };
   cfg: BsjpConfig;
+  useContext: boolean;
 }
 
 function standardize(X: number[][]) {
@@ -288,26 +379,41 @@ export function trainLogistic(Z: number[][], y: number[], opts: { iters?: number
   return { w, b };
 }
 
-function predictZ(zx: number[], w: number[], b: number): number {
-  let s = b;
-  for (let j = 0; j < w.length; j++) s += w[j] * zx[j];
+function fitLogit(X: number[][], y: number[]): LogitCore {
+  const st = standardize(X);
+  const m = trainLogistic(
+    X.map((x) => z(x, st.mean, st.std)),
+    y
+  );
+  return { kind: 'logit', mean: st.mean, std: st.std, w: m.w, b: m.b };
+}
+
+export function predictCore(core: Core, x: number[]): number {
+  if (core.kind === 'gbdt') return predictGbdt(core, x);
+  let s = core.b;
+  const zx = z(x, core.mean, core.std);
+  for (let j = 0; j < core.w.length; j++) s += core.w[j] * zx[j];
   return sigmoid(s);
+}
+
+function fitCore(kind: 'logit' | 'gbdt', X: number[][], y: number[]): Core {
+  return kind === 'gbdt' ? trainGbdt(X, y, { rounds: 120, depth: 3, lr: 0.08, minLeaf: Math.max(40, Math.floor(X.length / 400)) }) : fitLogit(X, y);
 }
 
 export function auc(scores: number[], labels: number[]): number {
   const idx = scores.map((s, i) => i).sort((a, b) => scores[a] - scores[b]);
   let rankSum = 0;
   let nPos = 0;
-  // rank rata-rata untuk nilai sama
   let i = 0;
   while (i < idx.length) {
     let j = i;
     while (j + 1 < idx.length && scores[idx[j + 1]] === scores[idx[i]]) j++;
     const r = (i + j) / 2 + 1;
-    for (let k = i; k <= j; k++) if (labels[idx[k]]) {
-      rankSum += r;
-      nPos++;
-    }
+    for (let k = i; k <= j; k++)
+      if (labels[idx[k]]) {
+        rankSum += r;
+        nPos++;
+      }
     i = j + 1;
   }
   const nNeg = labels.length - nPos;
@@ -324,13 +430,14 @@ export interface BsjpEvaluation {
   baseWinRate: number; // jika beli semua saham setiap hari
   baseAvgRet: number;
   top3: { n: number; winRate: number; avgRet: number; tpRate: number; tradeDays: number };
+  picks: { n: number; winRate: number; avgRet: number; tpRate: number; tradeDays: number }; // peluang ≥ ambang
   buckets: { min: number; max: number; n: number; winRate: number; avgRet: number; tpRate: number }[];
   aucTp: number;
 }
 
 const BUCKET_EDGES = [0, 0.4, 0.5, 0.55, 0.6, 0.65, 0.7, 1.0001];
 
-function evaluate(test: Sample[], probs: number[], probsTp: number[]): BsjpEvaluation {
+function evaluate(test: Sample[], probs: number[], probsTp: number[], threshold: number | null): BsjpEvaluation {
   const dates = Array.from(new Set(test.map((s) => s.date))).sort();
   const byDate = new Map<string, number[]>();
   test.forEach((s, i) => {
@@ -338,21 +445,23 @@ function evaluate(test: Sample[], probs: number[], probsTp: number[]): BsjpEvalu
     arr.push(i);
     byDate.set(s.date, arr);
   });
-  // Strategi realistis: tiap hari beli maksimal 3 saham dengan peluang tertinggi,
-  // HANYA jika peluangnya ≥ 50%. Hari tanpa kandidat = tidak trading.
-  const top: number[] = [];
-  let tradeDays = 0;
-  byDate.forEach((idxs) => {
-    const picks = idxs.filter((i) => probs[i] >= 0.5).sort((a, b) => probs[b] - probs[a]).slice(0, 3);
-    if (picks.length) tradeDays++;
-    top.push(...picks);
-  });
   const stat = (ids: number[]) => ({
     n: ids.length,
     winRate: ids.length ? ids.filter((i) => test[i].retOpen > 0).length / ids.length : 0,
     avgRet: ids.length ? ids.reduce((a, i) => a + test[i].retOpen, 0) / ids.length : 0,
     tpRate: ids.length ? ids.filter((i) => test[i].hitTp).length / ids.length : 0,
   });
+  // Strategi realistis: tiap hari beli maksimal 3 saham dengan peluang tertinggi di atas batas.
+  const pickDaily = (minP: number) => {
+    const ids: number[] = [];
+    let tradeDays = 0;
+    byDate.forEach((idxs) => {
+      const picks = idxs.filter((i) => probs[i] >= minP).sort((a, b) => probs[b] - probs[a]).slice(0, 3);
+      if (picks.length) tradeDays++;
+      ids.push(...picks);
+    });
+    return { ...stat(ids), tradeDays };
+  };
   const all = test.map((_, i) => i);
   const buckets = BUCKET_EDGES.slice(0, -1).map((min, k) => {
     const max = BUCKET_EDGES[k + 1];
@@ -368,12 +477,13 @@ function evaluate(test: Sample[], probs: number[], probsTp: number[]): BsjpEvalu
     aucTp: auc(probsTp, test.map((s) => (s.hitTp ? 1 : 0))),
     baseWinRate: base.winRate,
     baseAvgRet: base.avgRet,
-    top3: { ...stat(top), tradeDays },
+    top3: pickDaily(0.5),
+    picks: threshold === null ? { n: 0, winRate: 0, avgRet: 0, tpRate: 0, tradeDays: 0 } : pickDaily(threshold),
     buckets,
   };
 }
 
-/** Pilih ambang peluang terendah yang di data uji terbukti untung (n ≥ 40, win ≥ 55%, rata-rata > 0). */
+/** Pilih ambang peluang terendah yang di data VALIDASI terbukti untung (n ≥ 40, win ≥ 55%, rata-rata > 0). */
 function pickThreshold(ev: BsjpEvaluation): number | null {
   for (const b of ev.buckets) {
     const rest = ev.buckets.filter((x) => x.min >= b.min);
@@ -386,49 +496,112 @@ function pickThreshold(ev: BsjpEvaluation): number | null {
   return null;
 }
 
-export function trainBsjp(samples: Sample[], cfg: BsjpConfig): BsjpModel {
-  if (samples.length < 500) throw new Error(`Data terlalu sedikit untuk belajar (${samples.length} contoh). Tambah jumlah saham.`);
-  const dates = Array.from(new Set(samples.map((s) => s.date))).sort();
-  const cut = dates[Math.floor(dates.length * 0.7)];
-  const train = samples.filter((s) => s.date < cut);
-  const test = samples.filter((s) => s.date >= cut);
+/** Model tersimpan cocok dengan versi fitur aplikasi saat ini? */
+export function isModelCompatible(m: BsjpModel | null | undefined): m is BsjpModel {
+  return Boolean(m && m.version === MODEL_VERSION && m.open && m.features?.length === FEATURES.length && m.features.every((f, i) => f === FEATURES[i]));
+}
 
-  // 1) Model uji: belajar dari periode awal, dinilai di periode akhir
-  const st = standardize(train.map((s) => s.x));
-  const Ztr = train.map((s) => z(s.x, st.mean, st.std));
-  const m1 = trainLogistic(Ztr, train.map((s) => s.yOpen));
-  const m1tp = trainLogistic(Ztr, train.map((s) => (s.hitTp ? 1 : 0)));
-  const Zte = test.map((s) => z(s.x, st.mean, st.std));
+/** Ambil sampel deterministik (setiap k-ke) agar pelatihan tetap ringan di HP. */
+function thin<T>(arr: T[], max: number): T[] {
+  if (arr.length <= max) return arr;
+  const step = arr.length / max;
+  const out: T[] = [];
+  for (let i = 0; i < max; i++) out.push(arr[Math.floor(i * step)]);
+  return out;
+}
+
+const MAX_TRAIN = 80_000;
+
+export interface TrainProgress {
+  (msg: string): void | Promise<void>;
+}
+
+/**
+ * Latih & uji secara jujur:
+ *   60% periode awal = belajar, 20% berikutnya = validasi (pilih jenis model & ambang),
+ *   20% terakhir = UJI (tidak dipakai untuk keputusan apa pun; angka yang ditampilkan).
+ * Lalu model final dilatih ulang dengan semua data, memakai pilihan dari validasi.
+ */
+export async function trainBsjp(samples: Sample[], cfg: BsjpConfig, onProgress?: TrainProgress, useContext = true): Promise<BsjpModel> {
+  if (samples.length < 500) throw new Error(`Data terlalu sedikit untuk belajar (${samples.length} contoh). Tambah jumlah saham.`);
+  const say = async (m: string) => {
+    await onProgress?.(m);
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  const dates = Array.from(new Set(samples.map((s) => s.date))).sort();
+  const cutVal = dates[Math.floor(dates.length * 0.6)];
+  const cutTest = dates[Math.floor(dates.length * 0.8)];
+  const train = thin(samples.filter((s) => s.date < cutVal), MAX_TRAIN);
+  const val = samples.filter((s) => s.date >= cutVal && s.date < cutTest);
+  const test = samples.filter((s) => s.date >= cutTest);
+  const X = (a: Sample[]) => a.map((s) => s.x);
+  const yO = (a: Sample[]) => a.map((s) => s.yOpen);
+  const yT = (a: Sample[]) => a.map((s) => (s.hitTp ? 1 : 0));
+
+  // 1) Bandingkan dua jenis model di data validasi
+  await say('Melatih model linear…');
+  const lin = fitCore('logit', X(train), yO(train));
+  await say('Melatih model gradient boosting…');
+  const gb = fitCore('gbdt', X(train), yO(train));
+  const pv = (core: Core) => val.map((s) => predictCore(core, s.x));
+  const pLin = pv(lin);
+  const pGb = pv(gb);
+  const evLin = evaluate(val, pLin, pLin, null);
+  const evGb = evaluate(val, pGb, pGb, null);
+  const score = (e: BsjpEvaluation) => (e.top3.n >= 20 ? e.top3.avgRet : -1) + e.auc * 0.01;
+  const kind: 'logit' | 'gbdt' = score(evGb) > score(evLin) ? 'gbdt' : 'logit';
+  const chosenVal = kind === 'gbdt' ? evGb : evLin;
+  const threshold = pickThreshold(chosenVal);
+
+  // 2) Nilai di data UJI dengan pilihan dari validasi (train+val sebagai bahan belajar)
+  await say('Menguji di data yang belum pernah dilihat…');
+  const trval = thin(samples.filter((s) => s.date < cutTest), MAX_TRAIN);
+  const mO = fitCore(kind, X(trval), yO(trval));
+  const mT = fitCore(kind, X(trval), yT(trval));
   const ev = evaluate(
     test,
-    Zte.map((zx) => predictZ(zx, m1.w, m1.b)),
-    Zte.map((zx) => predictZ(zx, m1tp.w, m1tp.b))
+    test.map((s) => predictCore(mO, s.x)),
+    test.map((s) => predictCore(mT, s.x)),
+    threshold
   );
 
-  // 2) Model final untuk dipakai besok: belajar dari SEMUA data
-  const sa = standardize(samples.map((s) => s.x));
-  const Zall = samples.map((s) => z(s.x, sa.mean, sa.std));
-  const mf = trainLogistic(Zall, samples.map((s) => s.yOpen));
-  const mftp = trainLogistic(Zall, samples.map((s) => (s.hitTp ? 1 : 0)));
+  // 3) Model final untuk dipakai besok: semua data
+  await say('Menyusun model final…');
+  const all = thin(samples, MAX_TRAIN);
+  const open = fitCore(kind, X(all), yO(all));
+  const tp = fitCore(kind, X(all), yT(all));
+  const k = samples[0].x.length;
+  const mean = new Array(k).fill(0);
+  for (const s of all) for (let j = 0; j < k; j++) mean[j] += s.x[j] / all.length;
 
   return {
-    version: 1,
+    version: MODEL_VERSION,
     features: [...FEATURES],
-    mean: sa.mean,
-    std: sa.std,
-    w: mf.w,
-    b: mf.b,
-    wTp: mftp.w,
-    bTp: mftp.b,
+    kind,
+    open,
+    tp,
+    mean,
     trainedAt: new Date().toISOString(),
     samples: samples.length,
     tickers: new Set(samples.map((s) => s.ticker)).size,
     from: dates[0],
     to: dates[dates.length - 1],
-    threshold: pickThreshold(ev),
+    threshold,
     test: ev,
+    validation: { logitAuc: evLin.auc, gbdtAuc: evGb.auc, logitTop: evLin.top3.avgRet, gbdtTop: evGb.top3.avgRet },
     cfg,
+    useContext,
   };
+}
+
+/** Kontribusi tiap fitur: perubahan peluang jika fitur itu diganti nilai rata-rata. */
+export function explain(model: BsjpModel, x: number[]): { j: number; v: number }[] {
+  const p = predictCore(model.open, x);
+  return x.map((_, j) => {
+    const x2 = [...x];
+    x2[j] = model.mean[j];
+    return { j, v: p - predictCore(model.open, x2) };
+  });
 }
 
 // ------------------------------------------------------------------ Screening live
@@ -460,12 +633,14 @@ export interface TimingInfo {
 
 export function bsjpTiming(now: Date): TimingInfo {
   const s = sessionInfo(now);
-  const { minutes, day } = toWib(now);
-  if (s.phase === 'LIBUR') return { ok: false, message: 'Bursa libur. Hasil di bawah memakai data hari bursa terakhir — hanya untuk dipelajari.' };
+  const { minutes, dateStr } = toWib(now);
+  const sellDay = nextTradingDay(dateStr);
+  const gap = calendarGap(dateStr, sellDay);
+  const sellNote = gap >= 3 ? ` Catatan: jual baru bisa ${formatHari(sellDay)} (tertahan ${gap - 1} hari libur/akhir pekan).` : '';
+  if (s.phase === 'LIBUR' || !isTradingDay(dateStr)) return { ok: false, message: `${s.label}. Hasil di bawah memakai data hari bursa terakhir — hanya untuk dipelajari.` };
   if (minutes >= 16 * 60) return { ok: false, message: 'Pasar sudah tutup. Hasil memakai harga penutupan hari ini — beli sore sudah lewat, gunakan untuk evaluasi.' };
-  const start = day === 5 ? 14 * 60 + 30 : 14 * 60 + 30;
-  if (minutes < start) return { ok: false, message: 'Masih terlalu pagi: candle hari ini belum terbentuk. Waktu terbaik scan BSJP 15.00–15.45 WIB.' };
-  return { ok: true, message: 'Waktu yang tepat untuk BSJP. Beli sebelum 15.50, jual besok pagi.' };
+  if (minutes < 14 * 60 + 30) return { ok: false, message: 'Masih terlalu pagi: candle hari ini belum terbentuk. Waktu terbaik scan BSJP 15.00–15.45 WIB.' };
+  return { ok: true, message: `Waktu yang tepat untuk BSJP. Beli sebelum 15.50, jual ${formatHari(sellDay)} pagi.${sellNote}` };
 }
 
 export interface BsjpSettings {
@@ -480,32 +655,45 @@ export function screenBsjp(
   ihsgIntraday: Candle[] | undefined,
   model: BsjpModel,
   settings: BsjpSettings,
-  now: Date = new Date()
+  now: Date = new Date(),
+  ctx?: MarketContext
 ): BsjpResult | null {
+  if (!isModelCompatible(model)) return null;
   const prep = prepareSeries(input.daily, input.intraday, now);
   if (!prep) return null;
-  const c = prep.all;
+  const c = prep.all.map((k) => ({ ...k }));
   const t = c.length - 1;
+  // Saat sesi berjalan, volume hari ini belum lengkap: proyeksikan ke volume sehari penuh
+  // supaya setara dengan data latih (yang selalu memakai volume harian penuh).
+  if (prep.live) {
+    const sess = sessionInfo(now);
+    const frac = expectedVolumeFraction(prep.priorDays, sess.minutesElapsed, sess.elapsedFraction);
+    if (frac > 0 && frac < 1) c[t].volume = c[t].volume / frac;
+  }
   const ihPrep = prepareSeries(ihsgDaily, ihsgIntraday, now);
   const ih = ihsgMap(ihPrep ? ihPrep.all : ihsgDaily);
-  const x = featuresAt(c, arraysFor(c), t, ih);
+  const x = featuresAt(c, arraysFor(c), t, ih, nextTradingDay(prep.asOf), model.useContext ? ctx : undefined, getTickerMeta(input.ticker).sector);
   if (!x) return null;
 
-  const zx = z(x, model.mean, model.std);
-  const probOpen = predictZ(zx, model.w, model.b);
-  const probTp = predictZ(zx, model.wTp, model.bTp);
+  const probOpen = predictCore(model.open, x);
+  const probTp = predictCore(model.tp, x);
 
-  // Penjelasan: kontribusi tiap fitur relatif terhadap saham "rata-rata"
-  // Teks menggambarkan NILAI (di atas/bawah rata-rata); daftar ✓/✗ menunjukkan pengaruhnya
-  const contrib = FEATURES.map((f, j) => ({ f, v: model.w[j] * zx[j], text: FEATURE_LABEL[f][zx[j] >= 0 ? 0 : 1] }))
+  // Penjelasan: seberapa besar tiap faktor menggeser peluang dibanding saham "rata-rata".
+  // Teks menggambarkan NILAI (di atas/bawah rata-rata); daftar ✓/✗ menunjukkan pengaruhnya.
+  const contrib = explain(model, x)
+    .map(({ j, v }) => ({ v, text: FEATURE_LABEL[FEATURES[j]][x[j] >= model.mean[j] ? 0 : 1] }))
     .filter((k) => k.text)
     .sort((a, b) => b.v - a.v);
-  const reasonsUp = contrib.filter((k) => k.v > 0.04).slice(0, 3).map((k) => k.text);
-  const reasonsDown = contrib
-    .filter((k) => k.v < -0.04)
-    .slice(-3)
-    .reverse()
-    .map((k) => k.text);
+  // ambang 0,5 poin persen; kalau semua faktor kecil, tetap tampilkan 1 teratas di tiap sisi
+  const ups = contrib.filter((k) => k.v > 0);
+  const downs = contrib.filter((k) => k.v < 0).reverse();
+  const pick = (arr: typeof contrib) => {
+    const big = arr.filter((k) => Math.abs(k.v) >= 0.005).slice(0, 3);
+    return (big.length ? big : arr.slice(0, 1)).map((k) => k.text);
+  };
+  const reasonsUp = pick(ups);
+  const reasonsDown = pick(downs);
+  const missingCtx = model.useContext && !ctx?.get(prep.asOf);
 
   const price = c[t].close;
   const prev = c[t - 1].close;
@@ -513,9 +701,10 @@ export function screenBsjp(
   const gates: string[] = [];
   const avgValue = Math.exp(x[22]) - 1;
   if (avgValue < model.cfg.minValue) gates.push(`Kurang likuid (Rp ${(avgValue / 1e9).toFixed(1)} M/hari)`);
-  if (price < 55) gates.push('Harga terlalu dekat batas bawah Rp50');
+  if (price < 50) warnings.push(`Harga di bawah Rp50: 1 fraksi = ${((1 / price) * 100).toFixed(1)}% — selisih bid/offer sangat berpengaruh`);
   if (x[20] === 1) warnings.push('Tutup di ARA: kalau antrean jual pagi besar, bisa dibuka turun tajam');
-  if (x[19] === 1) warnings.push('Hari Jumat: dijual Senin pagi, ada risiko berita akhir pekan');
+  if (missingCtx) warnings.push('Konteks pasar hari ini belum dihitung (scan Screener dulu) — peluang kurang akurat');
+  if (x[19] === 1) warnings.push(`Dijual ${formatHari(nextTradingDay(prep.asOf))} pagi — ada risiko berita selama libur/akhir pekan`);
   if (x[8] > 0.25) warnings.push(`Sudah naik ${(x[8] * 100).toFixed(0)}% dalam 5 hari — rawan ambil untung di pembukaan`);
 
   let lastHourPct: number | null = null;

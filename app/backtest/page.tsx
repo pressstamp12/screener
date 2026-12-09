@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react';
 import { FlaskConical, Loader2 } from 'lucide-react';
 import { AppSettings, cache, DEFAULT_APP_SETTINGS, fetchSeries, loadBsjpModel, loadSettings, saveCalibration } from '@/lib/client';
 import BsjpTrainer, { BsjpModelSummary } from '@/components/BsjpTrainer';
-import type { BsjpModel } from '@/lib/bsjp';
+import BsjpReport from '@/components/BsjpReport';
+import { BsjpModel, isModelCompatible } from '@/lib/bsjp';
 import { BacktestSummary, runEodBacktest, runIntradayBacktest, summarize, toCalibration } from '@/lib/backtest';
 import type { Strategy } from '@/lib/scoring';
 
@@ -105,7 +106,12 @@ export default function BacktestPage() {
       </header>
 
       <h2 className="text-lg font-bold pt-1">BSJP (Beli Sore Jual Pagi)</h2>
-      {bsjp && <BsjpModelSummary m={bsjp} />}
+      <BsjpReport />
+      {isModelCompatible(bsjp) ? (
+        <BsjpModelSummary m={bsjp} />
+      ) : (
+        bsjp && <p className="text-sm text-[#FFB300]">Model BSJP tersimpan versi lama — latih ulang di bawah.</p>
+      )}
       <BsjpTrainer settings={settings} onTrained={setBsjp} />
 
       <h2 className="text-lg font-bold pt-3">Day Trade & Rebound</h2>

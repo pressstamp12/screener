@@ -6,7 +6,8 @@ const PUBLIC = ['/login', '/api/login', '/manifest.json', '/sw.js', '/favicon.ic
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
   if (!authEnabled()) return NextResponse.next();
-  if (PUBLIC.includes(pathname) || pathname.startsWith('/icons/')) return NextResponse.next();
+  // /api/cron/* memeriksa sendiri (CRON_SECRET atau cookie login)
+  if (PUBLIC.includes(pathname) || pathname.startsWith('/icons/') || pathname.startsWith('/api/cron/')) return NextResponse.next();
 
   const token = req.cookies.get(AUTH_COOKIE)?.value || '';
   if (token && safeEqual(token, await expectedToken())) return NextResponse.next();

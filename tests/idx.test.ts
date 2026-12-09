@@ -44,3 +44,15 @@ describe('aturan BEI', () => {
     expect(netPnl(1000, 1000, 1)).toBeCloseTo(-400, 6); // 0.15% + 0.25% dari Rp100.000
   });
 });
+
+describe('kalender libur bursa', () => {
+  it('mengenali libur & hari bursa berikutnya', async () => {
+    const { isTradingDay, nextTradingDay } = await import('@/lib/idx');
+    expect(isTradingDay('2026-12-24')).toBe(false); // cuti bersama Natal
+    expect(isTradingDay('2026-12-23')).toBe(true);
+    expect(nextTradingDay('2026-12-23')).toBe('2026-12-28'); // lewati 24, 25, akhir pekan
+    expect(nextTradingDay('2026-12-30')).toBe('2027-01-04'); // lewati 31 Des & 1 Jan
+    expect(sessionInfo(wib('2026-12-24', 10, 0)).phase).toBe('LIBUR');
+    expect(sessionInfo(wib('2026-12-24', 10, 0)).label).toBe('Libur bursa');
+  });
+});

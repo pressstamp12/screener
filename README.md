@@ -10,6 +10,23 @@ Pertanyaan yang dijawab: *kalau saya beli di harga penutupan hari ini, seberapa 
 - **Diuji jujur:** belajar dari 70% periode awal, dinilai di 30% periode terakhir yang tidak pernah dilihat. Label **BELI SORE** hanya muncul jika di data uji terbukti untung setelah biaya (win ≥ 55%, rata-rata > 0). Kalau tidak terbukti, aplikasi mengatakannya terus terang dan tidak memberi sinyal beli.
 - **Pemakaian:** latih model sekali (tombol *Latih Model BSJP*, ±1–2 menit), ulangi seminggu sekali. Scan pukul **15.00–15.45 WIB**. Besok pasang jual di target sejak pra-pembukaan; kalau dibuka di bawah batas cut loss atau sampai 10.00 belum kena target, jual di harga pasar.
 
+## BSJP v3: model lebih kuat & uji lebih jujur
+- **Dua jenis model** dilatih dan dibandingkan otomatis: linear dan **Gradient Boosting** (pohon keputusan bertingkat, bisa menangkap pola gabungan seperti "tutup kuat + volume ramai + sektor naik"). Yang lebih bagus di data validasi yang dipakai.
+- **Faktor konteks pasar** dihitung dari seluruh universe: kekuatan relatif terhadap pasar (hari ini & 5 hari), breadth (porsi saham naik), momentum sektor, posisi close terhadap harga rata-rata hari itu, gap pembukaan.
+- **Pembagian data 60/20/20:** belajar → validasi (memilih model & ambang BELI SORE) → uji akhir. Angka yang ditampilkan berasal dari periode uji yang tidak dipakai untuk keputusan apa pun.
+
+## Notifikasi Telegram otomatis
+`/api/cron/bsjp` memindai universe di server, mengirim sinyal BELI SORE ke Telegram, dan mencatat prediksi ke Rapor. Dijalankan GitHub Actions (`.github/workflows/bsjp-alert.yml`) tiap hari bursa ±15.20 WIB.
+
+Env Vercel: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `CRON_SECRET`. Secret GitHub Actions: `APP_URL`, `CRON_SECRET`. Panduan langkah demi langkah ada di menu **Atur**.
+
+## Cari emiten & daftar scan
+- Kotak **cari emiten** di Screener: ketik kode (BUMI) atau nama perusahaan (bank rakyat). Bisa untuk saham IDX mana pun, tidak terbatas daftar scan. Halaman analisa menampilkan grafik 6 bulan, BSJP, Day Trade, Rebound, dan berita.
+- **Daftar scan** bisa diganti di Atur: 99 saham likuid (default), semua saham syariah DES, atau gabungan. Saham bisa ditambah/hapus satu per satu dari halaman analisa.
+
+## Rapor BSJP nyata
+Setiap scan BSJP antara 14.30–15.59 mencatat prediksi ke database, lalu di halaman Backtest dicocokkan dengan harga pembukaan hari bursa berikutnya. Ini ukuran akurasi paling jujur karena memakai data yang belum terjadi saat prediksi dibuat.
+
 ## Isi aplikasi
 
 | Halaman | Fungsi |
@@ -27,7 +44,7 @@ Pertanyaan yang dijawab: *kalau saya beli di harga penutupan hari ini, seberapa 
 **Rebound:** RSI Wilder oversold, jarak ke support (dalam satuan ATR, dari klaster pivot low 90 hari), berapa kali support teruji, besar koreksi, candle pembalikan (hammer/engulfing), volume konfirmasi, stochastic cross, MACD melemah, filter downtrend kuat (ADX/DI), tanda akumulasi (MFI/OBV).
 **Untuk semua:** filter likuiditas (nilai transaksi rata-rata), regime IHSG (bullish/netral/bearish + kondisi hari ini), berita negatif 24 jam, ARA/ARB, fraksi harga, R:R bersih setelah biaya.
 
-Aturan BEI ada di `lib/idx.ts`: fraksi harga, ARB 7% (berlaku s/d 31 Des 2026; mulai 2027 otomatis simetris), jam sesi termasuk Jumat.
+Aturan BEI ada di `lib/idx.ts`: fraksi harga, ARB 7% (berlaku s/d 31 Des 2026; mulai 2027 otomatis simetris), jam sesi termasuk Jumat, dan kalender libur bursa 2026–2027.
 
 ## Setup
 
