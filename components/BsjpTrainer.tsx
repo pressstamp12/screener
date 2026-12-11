@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { Brain, Loader2 } from 'lucide-react';
 import { buildContext, buildSamples, BsjpModel, DEFAULT_BSJP, ihsgMap, Sample, trainBsjp } from '@/lib/bsjp';
+import { buildRealSamples, trainBsjpReal } from '@/lib/bsjpReal';
 import { AppSettings, fetchSeries, saveBsjpModel } from '@/lib/client';
 
 const pct = (v: number, d = 0) => `${(v * 100).toFixed(d)}%`;
@@ -18,25 +19,41 @@ export default function BsjpTrainer({ settings, onTrained, compact }: { settings
     setErr('');
     try {
       setPhase('Mengambil data IHSG');
-      const { series: idx } = await fetchSeries(['^JKSE'], { daily: '2y', intraday: 'none' });
+      const { series: idx } = await fetchSeries(['^JKSE'], { daily: '2y', intraday: 'none', hourly: '2y' });
       if (!idx[0]) throw new Error('Data IHSG gagal diambil, coba lagi.');
-      const ih = ihsgMap(idx[0].daily);
       const cfg = { ...DEFAULT_BSJP, fees: settings.screen.fees };
       const { series } = await fetchSeries(settings.universe, {
         daily: '2y',
         intraday: 'none',
-        onProgress: (d, t) => setPhase(`Mengambil data 2 tahun ${d}/${t} saham`),
+        hourly: '2y',
+        batchSize: 4,
+        onProgress: (d, t) => setPhase(`Mengambil data harian & per jam ${d}/${t} saham`),
       });
       if (series.length < 10) throw new Error('Data saham yang berhasil diambil terlalu sedikit. Coba lagi beberapa saat.');
-      setPhase('Menghitung konteks pasar harian');
-      await new Promise((r) => setTimeout(r, 30));
-      const ctx = buildContext(series);
-      setPhase('Menyusun contoh dari histori');
-      await new Promise((r) => setTimeout(r, 30));
-      const samples: Sample[] = [];
-      for (const s of series) samples.push(...buildSamples(s.ticker, s.daily, ih, cfg, ctx));
-      const n = samples.length.toLocaleString('id-ID');
-      const model = await trainBsjp(samples, cfg, (m) => setPhase(`${m} (${n} contoh)`));
+      const withHourly = series.filter((s) => (s.hourly?.length || 0) > 1000);
+      let model: BsjpModel;
+      if (withHourly.length >= 20) {
+        // Mode realistis: beli ±15.00, cut loss aktif sore, jual besok s/d 10.00
+        setPhase('Mensimulasikan setiap trade jam 15.00 dari histori per jam');
+        await new Promise((r) => setTimeout(r, 30));
+        const samples = buildRealSamples(
+          withHourly.map((s) => ({ ticker: s.ticker, daily: s.daily, hourly: s.hourly! })),
+          idx[0].daily,
+          idx[0].hourly,
+          cfg
+        );
+        const n = samples.length.toLocaleString('id-ID');
+        model = await trainBsjpReal(samples, cfg, (m) => setPhase(`${m} (${n} trade simulasi)`));
+      } else {
+        // Cadangan bila data per jam tidak tersedia
+        setPhase('Data per jam tidak tersedia — memakai mode harian');
+        const ih = ihsgMap(idx[0].daily);
+        const ctx = buildContext(series);
+        const samples: Sample[] = [];
+        for (const s of series) samples.push(...buildSamples(s.ticker, s.daily, ih, cfg, ctx));
+        const n = samples.length.toLocaleString('id-ID');
+        model = await trainBsjp(samples, cfg, (m) => setPhase(`${m} (${n} contoh)`));
+      }
       await saveBsjpModel(model);
       onTrained(model);
     } catch (e) {
@@ -53,7 +70,7 @@ export default function BsjpTrainer({ settings, onTrained, compact }: { settings
         {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <Brain className="w-5 h-5" />}
         {busy ? phase : 'LATIH MODEL BSJP'}
       </button>
-      {!busy && <p className="text-xs text-zinc-500">Mengunduh 2 tahun data {settings.universe.length} saham lalu belajar & menguji 2 jenis model. Sekitar 1–3 menit. Ulangi seminggu sekali.</p>}
+      {!busy && <p className="text-xs text-zinc-500">Mengunduh 2 tahun data harian & per jam {settings.universe.length} saham, mensimulasikan setiap BSJP jam 15.00, lalu belajar & menguji. Sekitar 2–4 menit. Ulangi seminggu sekali.</p>}
       {err && <p className="text-sm text-[#FF3B30]">{err}</p>}
     </div>
   );
@@ -91,8 +108,24 @@ export function BsjpModelSummary({ m }: { m: BsjpModel }) {
         />
       </div>
       <p className="text-[11px] text-zinc-500">
-        Persentase = seberapa sering untung jika dijual saat pembukaan besok, sudah dipotong biaya. Hari uji: {t.testDays}. Skor pembeda (AUC) {t.auc.toFixed(2)} — 0,50 artinya sama dengan menebak.
+        Persentase = seberapa sering untung {m.mode === 'realistic' ? 'dengan aturan beli ±15.00 → cut loss/target → jual besok ≤10.00' : 'jika dijual saat pembukaan besok'}, sudah dipotong biaya. Hari uji: {t.testDays}. Skor pembeda (AUC) {t.auc.toFixed(2)} — 0,50 artinya sama dengan menebak.
       </p>
+      {m.mode === 'realistic' && m.plan && (
+        <div className="bg-[#232323] rounded-xl p-3 text-xs text-zinc-300 space-y-1">
+          <div>
+            <b>Simulasi sesuai cara trading Anda:</b> beli ±15.00, cut loss aktif sampai closing, jual besok paling lambat ±10.00.
+          </div>
+          <div>
+            Jarak terbaik (dari validasi): cut loss {m.plan.kSl}× ATR, target {m.plan.kTp}× ATR — menyesuaikan volatilitas tiap saham.
+          </div>
+          {m.slRateTest !== undefined && t.picks.n > 0 && (
+            <div>
+              Di data uji, {Math.round(m.slRateTest * 100)}% sinyal BELI SORE kena cut loss sebelum closing (AUC prediksi kena-SL {m.slTestAuc?.toFixed(2)}).
+            </div>
+          )}
+        </div>
+      )}
+      {m.mode !== 'realistic' && <p className="text-[11px] text-[#FFB300]">Mode harian (data per jam tidak tersedia): simulasi beli di harga penutupan, jual di pembukaan.</p>}
       <p className="text-[11px] text-zinc-500">
         Model dipakai: <b className="text-zinc-300">{m.kind === 'gbdt' ? 'Gradient Boosting' : 'Linear'}</b> (dipilih otomatis di data validasi: linear AUC {v.logitAuc.toFixed(2)}, boosting AUC {v.gbdtAuc.toFixed(2)}).
       </p>

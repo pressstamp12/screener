@@ -86,3 +86,21 @@ npm install
 npm test        # unit test indikator, aturan BEI, skor, backtest
 npm run dev
 ```
+
+## BSJP v4 — simulasi sesuai cara trading sungguhan
+
+- Model dilatih dengan candle **1 jam selama 2 tahun**: beli ±15.00, cut loss sudah aktif sisa sore,
+  jual besok pagi paling lambat ±10.00 (gap di bawah SL / di atas TP dieksekusi di harga open).
+- **Cut loss & target berbasis ATR** (kSl, kTp dipilih otomatis dari data validasi), bukan persen tetap.
+- Peluang **dikalibrasi** (isotonic) sehingga "60%" berarti ±6 dari 10 kejadian serupa untung.
+- Model terpisah **risiko kena cut loss sebelum closing**; ≥30% diberi peringatan, ≥40% diturunkan ke PANTAU.
+- **Anti kejar harga**: saham yang sudah naik ≥12% hari ini, dekat ARA, atau naik ≥30% dalam 5 hari tidak diberi label BELI SORE.
+- Filter likuiditas default naik ke **Rp10 miliar/hari**.
+- Bila data 1 jam Yahoo tidak tersedia, pelatihan otomatis kembali ke mode harian.
+- **Setelah update ini, latih ulang model BSJP** (model versi lama otomatis ditolak).
+
+## Uji pantulan support (halaman saham)
+
+Menguji per saham apakah support yang sudah tersentuh berkali-kali memang sering memantul:
+beli di support, cut loss 0,5×ATR di bawahnya, target 1×ATR, maks 5 hari, biaya dihitung,
+level hanya dibentuk dari data sebelum hari uji (tanpa mengintip masa depan).

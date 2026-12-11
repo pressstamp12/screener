@@ -125,6 +125,11 @@ export default function ResultCard({
               <div className="text-[11px] text-zinc-500 mt-0.5">{f.detail}</div>
             </div>
           ))}
+          {r.strategy === 'REBOUND' && (
+            <a href={`/saham/${r.ticker}`} className="block text-xs text-[#00C853]">
+              Uji: seberapa sering support {r.ticker} benar-benar mantul? →
+            </a>
+          )}
           <div className="text-[11px] text-zinc-500">
             Support {n(r.metrics.support)} ({r.metrics.supportTouches}x) · Resistance {n(r.metrics.resistance)} · EMA20 {n(r.metrics.ema20)} · EMA50 {n(r.metrics.ema50)} · ADX {r.metrics.adx.toFixed(0)}
             {p && ` · ARA ${n(p.ara)} · ARB ${n(p.arb)}`} · skor dasar {r.rawScore}

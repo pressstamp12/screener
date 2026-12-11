@@ -111,7 +111,7 @@ export async function GET(req: NextRequest) {
     picks.forEach((r, i) => {
       lines.push(`<b>${i + 1}. ${r.ticker}</b> — peluang ${Math.round(r.probOpen * 100)}%`);
       lines.push(`   Beli ≤ <b>${n(r.plan!.entry)}</b> · ${r.plan!.lots} lot`);
-      lines.push(`   Jual ${n(r.plan!.tp)} · Cut loss ${n(r.plan!.sl)}`);
+      lines.push(`   Jual ${n(r.plan!.tp)} · Cut loss ${n(r.plan!.sl)}${r.probSl !== null ? ` · risiko CL sore ${Math.round(r.probSl * 100)}%` : ''}`);
       if (r.reasonsUp[0]) lines.push(`   ✓ ${esc(r.reasonsUp[0])}`);
       if (r.warnings[0]) lines.push(`   ⚠️ ${esc(r.warnings[0])}`);
     });

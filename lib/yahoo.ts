@@ -15,7 +15,7 @@ const HEADERS: Record<string, string> = {
   Origin: 'https://finance.yahoo.com',
 };
 
-export type Interval = '1d' | '5m' | '15m';
+export type Interval = '1d' | '5m' | '15m' | '60m';
 
 export interface ChartResult {
   symbol: string;

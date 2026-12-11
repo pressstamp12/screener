@@ -6,6 +6,7 @@ import { ArrowLeft, Loader2, Minus, Plus } from 'lucide-react';
 import BsjpCard from '@/components/BsjpCard';
 import ResultCard from '@/components/ResultCard';
 import SearchBox from '@/components/SearchBox';
+import SupportStatsCard from '@/components/SupportStatsCard';
 import { isSyariahTicker } from '@/data/syariah-list';
 import { DayContext, isModelCompatible, MarketContext, screenBsjp } from '@/lib/bsjp';
 import { AppSettings, api, cache, DEFAULT_APP_SETTINGS, fetchSeries, loadBsjpModel, loadCalibration, loadSettings, saveSettings } from '@/lib/client';
@@ -32,7 +33,7 @@ export default function SahamPage({ params }: { params: { ticker: string } }) {
       setLoading(true);
       setErr('');
       const [{ series: s, errors }, { series: idx }] = await Promise.all([
-        fetchSeries([ticker], { daily: '1y', intraday: '5d' }),
+        fetchSeries([ticker], { daily: '2y', intraday: '5d' }),
         fetchSeries(['^JKSE'], { daily: '1y', intraday: '5d' }),
       ]);
       if (!s[0]) setErr(errors[0]?.message || `Data ${ticker} tidak ditemukan. Pastikan kodenya benar.`);
@@ -138,6 +139,10 @@ export default function SahamPage({ params }: { params: { ticker: string } }) {
             </button>
             {msg && <div className="text-xs text-[#00C853] text-center mt-2">{msg}</div>}
           </div>
+
+          <Section title="Support: benarkah sering mantul?">
+            <SupportStatsCard daily={series.daily} />
+          </Section>
 
           <Section title="BSJP — beli sore, jual besok pagi">
             {bsjp ? (

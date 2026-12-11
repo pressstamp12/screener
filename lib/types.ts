@@ -16,6 +16,7 @@ export interface StockSeries {
   regularMarketTime?: number;
   daily: Candle[];
   intraday?: Candle[]; // 5 menit, beberapa hari terakhir
+  hourly?: Candle[]; // 60 menit, untuk melatih BSJP realistis
 }
 
 export type NewsSentiment = 'POSITIF' | 'NEGATIF' | 'NETRAL';
