@@ -133,13 +133,13 @@ export function buildContext(list: { ticker: string; daily: Candle[] }[]): Marke
   return out;
 }
 
-interface Arrays {
+export interface Arrays {
   ema20: number[];
   rsi14: number[];
   atr14: number[];
 }
 
-function arraysFor(c: Candle[]): Arrays {
+export function arraysFor(c: Candle[]): Arrays {
   const closes = c.map((x) => x.close);
   return { ema20: ema(closes, 20), rsi14: rsi(closes, 14), atr14: atr(c, 14) };
 }
@@ -279,7 +279,31 @@ export interface BsjpConfig {
   minValue: number; // likuiditas minimum (Rp/hari)
 }
 
-export const DEFAULT_BSJP: BsjpConfig = { fees: DEFAULT_FEES, tpPct: 0.02, minValue: 2_000_000_000 };
+// Likuiditas minimum Rp10 M/hari: saham sepi punya selisih bid/offer & fraksi besar yang menggerus BSJP
+export const DEFAULT_BSJP: BsjpConfig = { fees: DEFAULT_FEES, tpPct: 0.02, minValue: 10_000_000_000 };
+
+/** Jarak cut loss & target (persen) dari ATR harian; minimal 2 fraksi harga. */
+export function planPcts(atrPct: number, tickPct: number, k: { kSl: number; kTp: number }, fees: FeeConfig) {
+  const feeTot = (fees.buyPct + fees.sellPct) / 100;
+  const slPct = Math.max(Math.min(Math.max(k.kSl * atrPct, 0.015), 0.08), 2 * tickPct);
+  const tpPct = Math.max(Math.min(Math.max(k.kTp * atrPct, 0.01), 0.1), 2 * tickPct + feeTot);
+  return { slPct, tpPct };
+}
+
+/** Peta peluang mentah → peluang nyata (interpolasi linear). */
+export function calibrate(cal: { x: number[]; y: number[] } | undefined, p: number): number {
+  if (!cal || !cal.x.length) return p;
+  const { x, y } = cal;
+  if (p <= x[0]) return y[0];
+  if (p >= x[x.length - 1]) return y[y.length - 1];
+  for (let i = 1; i < x.length; i++) {
+    if (p <= x[i]) {
+      const w = (p - x[i - 1]) / (x[i] - x[i - 1] || 1);
+      return y[i - 1] + w * (y[i] - y[i - 1]);
+    }
+  }
+  return p;
+}
 
 export function buildSamples(ticker: string, daily: Candle[], ih: ReturnType<typeof ihsgMap>, cfg: BsjpConfig, ctx?: MarketContext): Sample[] {
   const sector = getTickerMeta(ticker).sector;
@@ -306,7 +330,7 @@ export function buildSamples(ticker: string, daily: Candle[], ih: ReturnType<typ
 
 // ------------------------------------------------------------------ Model
 
-export const MODEL_VERSION = 3;
+export const MODEL_VERSION = 4;
 
 export interface LogitCore {
   kind: 'logit';
@@ -334,6 +358,13 @@ export interface BsjpModel {
   validation: { logitAuc: number; gbdtAuc: number; logitTop: number; gbdtTop: number };
   cfg: BsjpConfig;
   useContext: boolean;
+  /** 'realistic' = dilatih dengan data per jam: beli ±15.00, cut loss aktif sore, jual besok s/d 10.00 */
+  mode?: 'daily' | 'realistic';
+  plan?: { kSl: number; kTp: number }; // SL/TP = k × ATR harian (dipilih di validasi)
+  calib?: { x: number[]; y: number[] }; // peta kalibrasi peluang (dari validasi)
+  slModel?: Core; // peluang kena cut loss sebelum penutupan
+  slTestAuc?: number;
+  slRateTest?: number; // porsi sinyal BELI SORE yang kena SL sebelum close di data uji
 }
 
 function standardize(X: number[][]) {
@@ -396,7 +427,7 @@ export function predictCore(core: Core, x: number[]): number {
   return sigmoid(s);
 }
 
-function fitCore(kind: 'logit' | 'gbdt', X: number[][], y: number[]): Core {
+export function fitCore(kind: 'logit' | 'gbdt', X: number[][], y: number[]): Core {
   return kind === 'gbdt' ? trainGbdt(X, y, { rounds: 120, depth: 3, lr: 0.08, minLeaf: Math.max(40, Math.floor(X.length / 400)) }) : fitLogit(X, y);
 }
 
@@ -437,7 +468,7 @@ export interface BsjpEvaluation {
 
 const BUCKET_EDGES = [0, 0.4, 0.5, 0.55, 0.6, 0.65, 0.7, 1.0001];
 
-function evaluate(test: Sample[], probs: number[], probsTp: number[], threshold: number | null): BsjpEvaluation {
+export function evaluate(test: Sample[], probs: number[], probsTp: number[], threshold: number | null): BsjpEvaluation {
   const dates = Array.from(new Set(test.map((s) => s.date))).sort();
   const byDate = new Map<string, number[]>();
   test.forEach((s, i) => {
@@ -484,7 +515,7 @@ function evaluate(test: Sample[], probs: number[], probsTp: number[], threshold:
 }
 
 /** Pilih ambang peluang terendah yang di data VALIDASI terbukti untung (n ≥ 40, win ≥ 55%, rata-rata > 0). */
-function pickThreshold(ev: BsjpEvaluation): number | null {
+export function pickThreshold(ev: BsjpEvaluation): number | null {
   for (const b of ev.buckets) {
     const rest = ev.buckets.filter((x) => x.min >= b.min);
     const n = rest.reduce((a, x) => a + x.n, 0);
@@ -502,7 +533,7 @@ export function isModelCompatible(m: BsjpModel | null | undefined): m is BsjpMod
 }
 
 /** Ambil sampel deterministik (setiap k-ke) agar pelatihan tetap ringan di HP. */
-function thin<T>(arr: T[], max: number): T[] {
+export function thin<T>(arr: T[], max: number): T[] {
   if (arr.length <= max) return arr;
   const step = arr.length / max;
   const out: T[] = [];
@@ -510,7 +541,7 @@ function thin<T>(arr: T[], max: number): T[] {
   return out;
 }
 
-const MAX_TRAIN = 80_000;
+export const MAX_TRAIN = 80_000;
 
 export interface TrainProgress {
   (msg: string): void | Promise<void>;
@@ -591,6 +622,7 @@ export async function trainBsjp(samples: Sample[], cfg: BsjpConfig, onProgress?:
     validation: { logitAuc: evLin.auc, gbdtAuc: evGb.auc, logitTop: evLin.top3.avgRet, gbdtTop: evGb.top3.avgRet },
     cfg,
     useContext,
+    mode: 'daily',
   };
 }
 
@@ -613,8 +645,9 @@ export interface BsjpResult {
   name: string;
   price: number;
   changePct: number;
-  probOpen: number;
+  probOpen: number; // peluang untung (terkalibrasi bila model punya kalibrasi)
   probTp: number;
+  probSl: number | null; // peluang kena cut loss sebelum penutupan (model realistis)
   label: BsjpLabel;
   reasonsUp: string[];
   reasonsDown: string[];
@@ -675,8 +708,10 @@ export function screenBsjp(
   const x = featuresAt(c, arraysFor(c), t, ih, nextTradingDay(prep.asOf), model.useContext ? ctx : undefined, getTickerMeta(input.ticker).sector);
   if (!x) return null;
 
-  const probOpen = predictCore(model.open, x);
+  const rawProb = predictCore(model.open, x);
+  const probOpen = calibrate(model.calib, rawProb);
   const probTp = predictCore(model.tp, x);
+  const probSl = model.slModel ? predictCore(model.slModel, x) : null;
 
   // Penjelasan: seberapa besar tiap faktor menggeser peluang dibanding saham "rata-rata".
   // Teks menggambarkan NILAI (di atas/bawah rata-rata); daftar ✓/✗ menunjukkan pengaruhnya.
@@ -717,15 +752,33 @@ export function screenBsjp(
 
   let label: BsjpLabel = 'LEWATI';
   if (!gates.length) {
-    if (model.threshold !== null && probOpen >= model.threshold) label = 'BELI SORE';
-    else if (probOpen >= Math.max(0.5, model.test.baseWinRate + 0.05)) label = 'PANTAU';
+    const pForLabel = model.calib ? probOpen : rawProb; // ambang model realistis ada di skala terkalibrasi
+    if (model.threshold !== null && pForLabel >= model.threshold) label = 'BELI SORE';
+    else if (pForLabel >= Math.max(0.5, model.test.baseWinRate + 0.05)) label = 'PANTAU';
   }
 
-  // Rencana: beli di harga sekarang, TP pagi, cut loss jika dibuka turun
+  // Penjaga anti-kejar harga: saham yang sudah melonjak / mepet ARA rawan ambil untung
+  // (pola "MAX effect": setelah kenaikan ekstrem, kinerja berikutnya cenderung buruk).
+  const chgToday = x[FEATURES.indexOf('chg')];
+  const ret5 = x[FEATURES.indexOf('ret5')];
+  const chase = chgToday >= 0.12 || x[FEATURES.indexOf('nearAra')] === 1 || ret5 >= 0.3;
+  if (chase) {
+    warnings.unshift(`Sudah naik ${(chgToday * 100).toFixed(1)}% hari ini${ret5 >= 0.3 ? ` (${(ret5 * 100).toFixed(0)}% dalam 5 hari)` : ''} — rawan ambil untung, jangan kejar`);
+    if (label === 'BELI SORE') label = 'PANTAU';
+  }
+  if (probSl !== null && probSl >= 0.3) {
+    warnings.unshift(`Peluang kena cut loss sebelum closing ${Math.round(probSl * 100)}% — tunggu pre-closing (15.50–16.00) atau lewati`);
+    if (label === 'BELI SORE' && probSl >= 0.4) label = 'PANTAU';
+  }
+  if (model.mode === 'realistic' && !prep.live) warnings.push('Model dilatih untuk harga ±15.00; di luar jam itu angka peluang kurang akurat');
+
+  // Rencana: beli di harga sekarang; cut loss & target sesuai volatilitas saham (kelipatan ATR)
   const tick = tickSize(price);
   const entry = roundToTick(price);
-  const tp = Math.max(roundToTick(entry * (1 + model.cfg.tpPct), 'up'), entry + 2 * tick);
-  const sl = Math.min(roundToTick(entry * (1 - model.cfg.tpPct), 'down'), entry - 2 * tick);
+  const k = model.plan || { kSl: 0, kTp: 0 };
+  const pc = model.plan ? planPcts(x[FEATURES.indexOf('atrPct')], tick / entry, k, settings.fees) : { slPct: model.cfg.tpPct, tpPct: model.cfg.tpPct };
+  const tp = Math.max(roundToTick(entry * (1 + pc.tpPct), 'up'), entry + 2 * tick);
+  const sl = Math.min(roundToTick(entry * (1 - pc.slPct), 'down'), entry - 2 * tick);
   const feeIn = settings.fees.buyPct / 100;
   const feeOut = settings.fees.sellPct / 100;
   const netRisk = entry * (1 + feeIn) - sl * (1 - feeOut);
@@ -742,6 +795,7 @@ export function screenBsjp(
     changePct: (price / prev - 1) * 100,
     probOpen,
     probTp,
+    probSl,
     label,
     reasonsUp,
     reasonsDown,

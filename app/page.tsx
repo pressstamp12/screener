@@ -597,7 +597,10 @@ function TodaySignals({ results, timingOk }: { results: BsjpResult[]; timingOk: 
                   {i + 1}. {r.ticker}
                 </span>{' '}
                 <span className="text-[#00C853] font-semibold">{Math.round(r.probOpen * 100)}%</span>
-                <div className="text-[11px] text-zinc-400 truncate">{r.reasonsUp[0] || ''}</div>
+                <div className="text-[11px] text-zinc-400 truncate">
+                  {r.probSl !== null ? `risiko CL sore ${Math.round(r.probSl * 100)}% · ` : ''}
+                  {r.reasonsUp[0] || ''}
+                </div>
               </div>
               <div className="text-right text-xs shrink-0">
                 <div>

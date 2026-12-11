@@ -29,6 +29,7 @@ export async function GET(req: NextRequest) {
   const daily = DAILY_RANGES.has(sp.get('daily') || '') ? sp.get('daily')! : '6mo';
   const intrParam = sp.get('intraday') || '5d';
   const intraday = INTRADAY_RANGES.has(intrParam) ? intrParam : null;
+  const hourly = sp.get('hourly') === '2y' ? '730d' : null;
 
   const settled = await mapLimit(tickers, 6, async (t): Promise<StockSeries> => {
     const d = await fetchChart(t, '1d', daily);
@@ -40,7 +41,15 @@ export async function GET(req: NextRequest) {
         intr = undefined; // data harian tetap dipakai
       }
     }
-    return { ticker: cleanTicker(t), name: d.name, price: d.price, prevClose: d.prevClose, regularMarketTime: d.regularMarketTime, daily: d.candles, intraday: intr };
+    let hr;
+    if (hourly) {
+      try {
+        hr = (await fetchChart(t, '60m', hourly)).candles;
+      } catch {
+        hr = undefined; // data per jam opsional
+      }
+    }
+    return { ticker: cleanTicker(t), name: d.name, price: d.price, prevClose: d.prevClose, regularMarketTime: d.regularMarketTime, daily: d.candles, intraday: intr, hourly: hr };
   });
 
   const series: StockSeries[] = [];

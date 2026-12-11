@@ -30,13 +30,18 @@ export default function BsjpCard({ r, isSyariah, saved, onSave }: { r: BsjpResul
           </div>
         </div>
         <div className="text-right shrink-0">
-          <div className="text-[10px] text-zinc-500">Peluang naik besok pagi</div>
+          <div className="text-[10px] text-zinc-500">Peluang untung BSJP</div>
           <div className={`text-3xl font-black leading-none ${prob >= 55 ? 'text-[#00C853]' : prob >= 45 ? 'text-white' : 'text-zinc-500'}`}>{prob}%</div>
           <div className={`mt-1 text-[10px] font-bold px-2 py-0.5 rounded-full border inline-block ${STYLE[r.label]}`}>{r.label}</div>
         </div>
       </div>
 
-      <div className="mt-1 text-xs text-zinc-400">Peluang sempat menyentuh target jual pagi: {Math.round(r.probTp * 100)}%</div>
+      <div className="mt-1 text-xs text-zinc-400">
+        Peluang sempat menyentuh target: {Math.round(r.probTp * 100)}%
+        {r.probSl !== null && (
+          <span className={r.probSl >= 0.3 ? 'text-[#FF3B30]' : ''}> · kena cut loss sebelum closing: {Math.round(r.probSl * 100)}%</span>
+        )}
+      </div>
 
       {(r.reasonsUp.length > 0 || r.reasonsDown.length > 0) && (
         <div className="mt-3 space-y-1">

@@ -98,13 +98,14 @@ export const api = {
 export interface FetchSeriesOptions {
   daily?: '6mo' | '1y' | '2y';
   intraday?: '5d' | '60d' | 'none';
+  hourly?: '2y';
   batchSize?: number;
   concurrency?: number;
   onProgress?: (done: number, total: number, partial: StockSeries[]) => void;
 }
 
 export async function fetchSeries(tickers: string[], opts: FetchSeriesOptions = {}) {
-  const { daily = '6mo', intraday = '5d', batchSize = 8, concurrency = 3 } = opts;
+  const { daily = '6mo', intraday = '5d', hourly, batchSize = 8, concurrency = 3 } = opts;
   const batches: string[][] = [];
   for (let i = 0; i < tickers.length; i += batchSize) batches.push(tickers.slice(i, i + batchSize));
   const series: StockSeries[] = [];
@@ -116,7 +117,7 @@ export async function fetchSeries(tickers: string[], opts: FetchSeriesOptions = 
       const b = batches[next++];
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const j = await handle(await fetch(`/api/candles?tickers=${b.join(',')}&daily=${daily}&intraday=${intraday}`, { cache: 'no-store' }));
+          const j = await handle(await fetch(`/api/candles?tickers=${b.join(',')}&daily=${daily}&intraday=${intraday}${hourly ? `&hourly=${hourly}` : ''}`, { cache: 'no-store' }));
           series.push(...j.series);
           errors.push(...j.errors);
           break;
